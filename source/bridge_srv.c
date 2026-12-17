@@ -114,27 +114,35 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
     u8* pre = (u8*)(bend + 4); int preLen = hlen - (int)(bend + 4 - hdr), prePos = 0;
     bool isCia = cia_ends_with_ext(name), ok = true, zDone = false;
     u64 expectTot = isZlib ? 0 : contentLen;
+    u32 zInSz = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K];
     z_stream zs = {0}; u8* zIn = NULL;
     if(isZlib) {
-        zIn = (u8*)malloc(32 * 1024);
+        zIn = (u8*)malloc(zInSz);
         if(!zIn || inflateInit2(&zs, 15 + 32) != Z_OK) { free(zIn); close(s); br_log(c, "[失败] zlib初始化失败"); return false; }
     }
 
-    u8* initBuf = isCia ? (u8*)memalign(0x1000, TE_BLOCK_SIZE) : NULL;
+    u32 reqBlk = te_get_block_size();
+    u8* initBuf = NULL;
+    if(isCia) {
+        while(reqBlk >= 128 * 1024 && !initBuf) {
+            initBuf = (u8*)memalign(0x1000, reqBlk);
+            if(!initBuf) reqBlk /= 2;
+        }
+    }
     u32 initLen = 0;
     if(isCia && !initBuf) ok = false;
-    while(ok && isCia && initLen < TE_BLOCK_SIZE && c->running && !c->cancelTransfer) {
+    while(ok && isCia && initLen < reqBlk && c->running && !c->cancelTransfer) {
         if(!isZlib) {
-            if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = TE_BLOCK_SIZE - initLen; if(av < tk) tk = av; memcpy(initBuf + initLen, pre + prePos, tk); prePos += (int)tk; initLen += tk; }
-            else { int r = br_recv(s, initBuf + initLen, (int)(TE_BLOCK_SIZE - initLen), &c->running, &c->cancelTransfer); if(r > 0) initLen += (u32)r; else if(r == 0) break; else { ok = false; break; } }
+            if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = reqBlk - initLen; if(av < tk) tk = av; memcpy(initBuf + initLen, pre + prePos, tk); prePos += (int)tk; initLen += tk; }
+            else { int r = br_recv(s, initBuf + initLen, (int)(reqBlk - initLen), &c->running, &c->cancelTransfer); if(r > 0) initLen += (u32)r; else if(r == 0) break; else { ok = false; break; } }
         } else {
             if(zs.avail_in == 0) {
-                if(prePos < preLen) { int tk = preLen - prePos; if(tk > 32768) tk = 32768; memcpy(zIn, pre + prePos, (size_t)tk); prePos += tk; zs.next_in = zIn; zs.avail_in = (uInt)tk; }
-                else { int r = br_recv(s, zIn, 32768, &c->running, &c->cancelTransfer); if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; } else { if(r < 0) ok = false; break; } }
+                if(prePos < preLen) { int tk = preLen - prePos; if(tk > (int)zInSz) tk = (int)zInSz; memcpy(zIn, pre + prePos, (size_t)tk); prePos += tk; zs.next_in = zIn; zs.avail_in = (uInt)tk; }
+                else { int r = br_recv(s, zIn, (int)zInSz, &c->running, &c->cancelTransfer); if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; } else { if(r < 0) ok = false; break; } }
             }
-            zs.next_out = initBuf + initLen; zs.avail_out = TE_BLOCK_SIZE - initLen;
+            zs.next_out = initBuf + initLen; zs.avail_out = reqBlk - initLen;
             int zr = inflate(&zs, Z_NO_FLUSH);
-            initLen = TE_BLOCK_SIZE - zs.avail_out;
+            initLen = reqBlk - zs.avail_out;
             if(zr == Z_STREAM_END) { zDone = true; break; }
             if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "zlib解压错误"); break; }
         }
@@ -145,24 +153,25 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
     if(ok) ok = te_session_begin_ex(&sess, &c->tele, name, c->saveDir, expectTot, initBuf, initLen, isCia, errD, sizeof(errD));
     free(initBuf);
 
+    u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
     u64 wTot = initLen, tLast = c->startMs; u32 bSince = initLen;
     while(ok && !zDone && c->running && !c->cancelTransfer) {
         u8* sb = NULL; u32 si = 0;
         if(!te_session_acquire_slot(&sess, &sb, &si, &c->running, errD, sizeof(errD))) { ok = false; break; }
         u32 clen = 0; bool eof = false;
-        while(clen < TE_BLOCK_SIZE && c->running && !c->cancelTransfer) {
+        while(clen < sessBlk && c->running && !c->cancelTransfer) {
             if(!isZlib) {
-                if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = TE_BLOCK_SIZE - clen; if(av < tk) tk = av; memcpy(sb + clen, pre + prePos, tk); prePos += (int)tk; clen += tk; }
-                else { int r = br_recv(s, sb + clen, (int)(TE_BLOCK_SIZE - clen), &c->running, &c->cancelTransfer); if(r > 0) clen += (u32)r; else if(r == 0) { eof = true; break; } else { ok = false; break; } }
+                if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = sessBlk - clen; if(av < tk) tk = av; memcpy(sb + clen, pre + prePos, tk); prePos += (int)tk; clen += tk; }
+                else { int r = br_recv(s, sb + clen, (int)(sessBlk - clen), &c->running, &c->cancelTransfer); if(r > 0) clen += (u32)r; else if(r == 0) { eof = true; break; } else { ok = false; break; } }
                 if(expectTot > 0 && wTot + clen >= expectTot) { eof = true; break; }
             } else {
                 if(zs.avail_in == 0) {
-                    if(prePos < preLen) { int tk = preLen - prePos; if(tk > 32768) tk = 32768; memcpy(zIn, pre + prePos, (size_t)tk); prePos += tk; zs.next_in = zIn; zs.avail_in = (uInt)tk; }
-                    else { int r = br_recv(s, zIn, 32768, &c->running, &c->cancelTransfer); if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; } else if(r == 0) { eof = true; break; } else { ok = false; break; } }
+                    if(prePos < preLen) { int tk = preLen - prePos; if(tk > (int)zInSz) tk = (int)zInSz; memcpy(zIn, pre + prePos, (size_t)tk); prePos += tk; zs.next_in = zIn; zs.avail_in = (uInt)tk; }
+                    else { int r = br_recv(s, zIn, (int)zInSz, &c->running, &c->cancelTransfer); if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; } else if(r == 0) { eof = true; break; } else { ok = false; break; } }
                 }
-                zs.next_out = sb + clen; zs.avail_out = TE_BLOCK_SIZE - clen;
+                zs.next_out = sb + clen; zs.avail_out = sessBlk - clen;
                 int zr = inflate(&zs, Z_NO_FLUSH);
-                clen = TE_BLOCK_SIZE - zs.avail_out;
+                clen = sessBlk - zs.avail_out;
                 if(zr == Z_STREAM_END) { zDone = true; eof = true; break; }
                 if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "zlib解压错误"); break; }
             }
@@ -182,6 +191,7 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
     if(sess.tele) ok = te_session_end(&sess, ok, expectTot, errD, sizeof(errD));
     c->elapsedMs = (u32)(osGetTime() - c->startMs);
     char lmsg[88];
+    if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), "[降级] %.76s", c->tele.degradeReport); br_log(c, lmsg); }
     if(ok) { snprintf(c->idleStatus, sizeof(c->idleStatus), "空闲"); snprintf(lmsg, sizeof(lmsg), "[%s/%s] %.52s", isCia ? "装CIA" : "存文件", isZlib ? "ZLIB" : "RAW", name); br_log(c, lmsg); sound_play_ok(); }
     else { snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->cancelTransfer ? "已取消传输" : errD); snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", c->cancelTransfer ? "已取消" : "失败", name); br_log(c, lmsg); if(!c->cancelTransfer) sound_play_err(); }
     return ok;
@@ -240,7 +250,7 @@ static void br_worker(void* arg) {
 
 void bridge_srv_run(const char* ipStr) {
     br_ctx_t* c = (br_ctx_t*)calloc(1, sizeof(br_ctx_t)); if(!c) return;
-    c->running = true; c->tcpSock = c->udpSock = -1; c->useZlib = false;
+    c->running = true; c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 CIA Bridge 连接...");
     br_load_dir(c);
@@ -276,8 +286,8 @@ void bridge_srv_run(const char* ipStr) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
         }
-        if(!c->tele.active && (down & KEY_X)) { c->useZlib = !c->useZlib; needDraw = true; }
-        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); needDraw = true; botSync = 2; }
+        if(!c->tele.active && (down & KEY_X)) { c->useZlib = !c->useZlib; g_settings.netBridgeZlib = c->useZlib ? 1 : 0; settings_save(); needDraw = true; }
+        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); c->useZlib = (g_settings.netBridgeZlib != 0); needDraw = true; botSync = 2; }
         u64 nowMs = osGetTime();
         if(c->logSeq != prevLog) botSync = 2;
         if(botSync > 0) needDraw = true;
@@ -290,22 +300,27 @@ void bridge_srv_run(const char* ipStr) {
             fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
             fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(180, 83, 9));
             font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "CIA Bridge 接收器"); fb_draw_topbar_status();
+            u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
+            u32 _zInK = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K] / 1024;
             char t[1024];
             snprintf(t, sizeof(t),
-                "地址: %s:%d   zlib压缩: %s\n"
+                "地址: %s:%d   zlib: %s (zIn:%luK)\n"
                 "状态: %s\n"
                 "文件: %s\n"
                 "进度: %.2f / %.2f MiB (%.1f%%)\n"
                 "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
-                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu",
-                c->ipStr, BR_TCP_PORT, c->useZlib ? "开" : "关",
+                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
+                "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
+                c->ipStr, BR_TCP_PORT, c->useZlib ? "开" : "关", (unsigned long)_zInK,
                 c->tele.active ? c->tele.statusText : c->idleStatus,
                 c->tele.currentFile[0] ? c->tele.currentFile : "-",
                 c->tele.processed/1048576.0, c->tele.total/1048576.0,
                 c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
                 c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
                 (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
-                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount);
+                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
+                (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
+                _hu / 1048576.0, _hf / 1048576.0);
             font12_draw_text(GFX_TOP, 12, 32, 376, RGB8(230, 236, 245), t);
             fb_draw_progress(GFX_TOP, 12, 204, 376, 20, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
             if(botSync > 0) {

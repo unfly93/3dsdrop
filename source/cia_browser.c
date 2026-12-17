@@ -256,8 +256,9 @@ static void cb_draw_install_ui(
     bool showPerf, u64 sdTicks, u64 amTicks, u64 waitTicks, u64 drawTicks, u32 blkCnt, int* botSync
 ) {
     double sec = (now > t0) ? ((double)(now - t0) / 1000.0) : 0.001;
-    double mUsed = (double)osGetMemRegionUsed(MEMREGION_APPLICATION) / 1048576.0;
-    double mFree = (double)osGetMemRegionFree(MEMREGION_APPLICATION) / 1048576.0;
+    u32 _mUsedB = 0, _mFreeB = 0; settings_get_heap_mem(&_mUsedB, &_mFreeB, NULL);
+    double mUsed = (double)_mUsedB / 1048576.0;
+    double mFree = (double)_mFreeB / 1048576.0;
     double bMib  = (double)allocBytes / 1048576.0;
 
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
@@ -651,8 +652,9 @@ static void cb_draw_bot_panel(cb_ctx_t* c) {
     snprintf(pathHdr, sizeof(pathHdr), "路径: %.36s (%d项)", c->cwd, c->count);
     font12_draw_text(GFX_BOTTOM, 10, 6, 300, RGB8(147, 197, 253), pathHdr);
 
-    double mUsed = (double)osGetMemRegionUsed(MEMREGION_APPLICATION) / 1048576.0;
-    double mFree = (double)osGetMemRegionFree(MEMREGION_APPLICATION) / 1048576.0;
+    u32 _mUsedB = 0, _mFreeB = 0; settings_get_heap_mem(&_mUsedB, &_mFreeB, NULL);
+    double mUsed = (double)_mUsedB / 1048576.0;
+    double mFree = (double)_mFreeB / 1048576.0;
     double cfgBuf = (double)cb_calc_cfg_buf_bytes() / 1048576.0;
     char memLine[128];
     snprintf(memLine, sizeof(memLine), "内存:用%.1f/剩%.1fM  配置缓冲:%.2fM", mUsed, mFree, cfgBuf);

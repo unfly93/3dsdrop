@@ -71,7 +71,8 @@ static bool sock_wait(int sock, short events, int timeoutMs, volatile bool* runn
 }
 
 static int sock_recv_timeout(int sock, void* dst, size_t len, int timeoutMs, volatile bool* running, volatile bool* cancelFlag) {
-    if(len > 32 * 1024) len = 32 * 1024;
+    size_t maxChunk = te_get_sock_buf_size();
+    if(len > maxChunk) len = maxChunk;
     u64 deadline = osGetTime() + (u64)timeoutMs;
     for(;;) {
         if(!*running || (cancelFlag && *cancelFlag)) { errno = ECANCELED; return -1; }
@@ -382,13 +383,17 @@ static void handle_web(web_ctx_t* c, int sock) {
         bool wantInstall = (strcmp(instQ, "1") == 0);
         bool isCia = wantInstall && cia_ends_with_ext(baseName);
         u64 rem = contentLen; int prePos = 0; bool ok = true; char errD[160] = "传输失败";
+        u32 reqBlk = te_get_block_size();
         u8* initBuf = NULL; u32 initLen = 0;
         if(isCia) {
-            initBuf = (u8*)memalign(0x1000, TE_BLOCK_SIZE);
+            while(reqBlk >= 128 * 1024 && !initBuf) {
+                initBuf = (u8*)memalign(0x1000, reqBlk);
+                if(!initBuf) reqBlk /= 2;
+            }
             if(!initBuf) { send_r(c, sock, 500, "Error", "text/plain", "OOM", 3); break; }
-            while(initLen < TE_BLOCK_SIZE && rem > 0 && c->running && !c->cancelTransfer) {
-                if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = TE_BLOCK_SIZE - initLen; if(av < tk) tk = av; if(rem < tk) tk = (u32)rem; memcpy(initBuf + initLen, preBody + prePos, tk); prePos += (int)tk; initLen += tk; rem -= tk; }
-                else { u32 w = TE_BLOCK_SIZE - initLen; if(rem < w) w = (u32)rem; int r = sock_recv_timeout(sock, initBuf + initLen, (size_t)w, WEB_IDLE_MS, &c->running, &c->cancelTransfer); if(r > 0) { initLen += (u32)r; rem -= (u64)r; } else { ok = false; bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE)); snprintf(errD, sizeof(errD), c->cancelTransfer ? "已取消" : (peer ? "对方已取消" : (errno == ETIMEDOUT ? "接收超时" : "CIA头错误 %d")), errno); break; } }
+            while(initLen < reqBlk && rem > 0 && c->running && !c->cancelTransfer) {
+                if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = reqBlk - initLen; if(av < tk) tk = av; if(rem < tk) tk = (u32)rem; memcpy(initBuf + initLen, preBody + prePos, tk); prePos += (int)tk; initLen += tk; rem -= tk; }
+                else { u32 w = reqBlk - initLen; if(rem < w) w = (u32)rem; int r = sock_recv_timeout(sock, initBuf + initLen, (size_t)w, WEB_IDLE_MS, &c->running, &c->cancelTransfer); if(r > 0) { initLen += (u32)r; rem -= (u64)r; } else { ok = false; bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE)); snprintf(errD, sizeof(errD), c->cancelTransfer ? "已取消" : (peer ? "对方已取消" : (errno == ETIMEDOUT ? "接收超时" : "CIA头错误 %d")), errno); break; } }
             }
             if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); }
         }
@@ -396,11 +401,12 @@ static void handle_web(web_ctx_t* c, int sock) {
         te_session_t sess = {0};
         if(ok) ok = te_session_begin_ex(&sess, &c->tele, baseName, saveBase, contentLen, initBuf, initLen, isCia, errD, sizeof(errD));
         free(initBuf);
+        u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
         u64 wTot = initLen, tLast = c->startMs; u32 bSince = initLen;
         while(ok && rem > 0 && c->running && !c->cancelTransfer) {
             u8* sb = NULL; u32 si = 0;
             if(c->cancelTransfer || !te_session_acquire_slot(&sess, &sb, &si, &c->running, errD, sizeof(errD))) { ok = false; snprintf(errD, sizeof(errD), "已取消"); break; }
-            u32 tc = (rem < TE_BLOCK_SIZE) ? (u32)rem : TE_BLOCK_SIZE, clen = 0;
+            u32 tc = (rem < sessBlk) ? (u32)rem : sessBlk, clen = 0;
             while(clen < tc && c->running && !c->cancelTransfer) {
                 if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = tc - clen; if(av < tk) tk = av; memcpy(sb + clen, preBody + prePos, tk); prePos += (int)tk; clen += tk; }
                 else { int r = sock_recv_timeout(sock, sb + clen, (size_t)(tc - clen), WEB_IDLE_MS, &c->running, &c->cancelTransfer); if(r > 0) clen += (u32)r; else { ok = false; bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE)); snprintf(errD, sizeof(errD), c->cancelTransfer ? "已取消" : (peer ? "对方已取消" : (errno == ETIMEDOUT ? "接收超时" : "接收错误 %d")), errno); break; } }
@@ -423,6 +429,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             }
         }
         char lmsg[88];
+        if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), "[降级] %.76s", c->tele.degradeReport); web_log(c, lmsg); }
         if(ok) {
             send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
             snprintf(c->idleStatus, sizeof(c->idleStatus), "空闲");
@@ -505,11 +512,7 @@ void web_srv_run(const char* ipStr) {
     FSUSER_OpenArchive(&c->sdmcArch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
     c->tcpSock = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     if(c->tcpSock >= 0) {
-        int yes = 1, bsz = 32 * 1024;
-        setsockopt(c->tcpSock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
-        setsockopt(c->tcpSock, SOL_SOCKET, SO_RCVBUF, &bsz, sizeof(bsz));
-        setsockopt(c->tcpSock, SOL_SOCKET, SO_SNDBUF, &bsz, sizeof(bsz));
-        fcntl(c->tcpSock, F_SETFL, fcntl(c->tcpSock, F_GETFL, 0) | O_NONBLOCK);
+        te_configure_listen_socket(c->tcpSock);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(WEB_PORT); a.sin_addr.s_addr = INADDR_ANY;
         if(bind(c->tcpSock, (struct sockaddr*)&a, sizeof(a)) == 0) listen(c->tcpSock, 8);
         else { sock_close_gentle(c->tcpSock); c->tcpSock = -1; snprintf(c->idleStatus, sizeof(c->idleStatus), "端口 8080 绑定失败"); }
@@ -546,6 +549,7 @@ void web_srv_run(const char* ipStr) {
             fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
             fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(28, 118, 92));
             font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "Web 文件服务器"); fb_draw_topbar_status();
+            u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
             char t[1024];
             snprintf(t, sizeof(t),
                 "地址: http://%s:%d/\n"
@@ -554,7 +558,8 @@ void web_srv_run(const char* ipStr) {
                 "进度: %.2f / %.2f MiB (%.1f%%)\n"
                 "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
                 "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
-                "最近请求: %.42s",
+                "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM\n"
+                "请求: %.42s",
                 c->ipStr, WEB_PORT,
                 c->tele.active ? c->tele.statusText : c->idleStatus,
                 c->tele.currentFile[0] ? c->tele.currentFile : "-",
@@ -563,6 +568,8 @@ void web_srv_run(const char* ipStr) {
                 c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
                 (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
                 (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
+                (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
+                _hu / 1048576.0, _hf / 1048576.0,
                 c->lastReq[0] ? c->lastReq : "-");
             font12_draw_text(GFX_TOP, 12, 30, 376, RGB8(230, 236, 245), t);
             fb_draw_progress(GFX_TOP, 12, 206, 376, 18, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));

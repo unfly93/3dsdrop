@@ -1,5 +1,6 @@
 #include "transfer_engine.h"
 #include "cia_install.h"
+#include "settings.h"
 #include <errno.h>
 #include <fcntl.h>
 #include <malloc.h>
@@ -7,6 +8,21 @@
 #include <stdio.h>
 #include <string.h>
 #include <sys/socket.h>
+
+u32 te_get_sock_buf_size(void) {
+    u8 idx = (g_settings.netSockBufIdx < CFG_SOCK_COUNT) ? g_settings.netSockBufIdx : CFG_SOCK_32K;
+    return g_cfgSockBufBytes[idx];
+}
+
+u32 te_get_block_size(void) {
+    u8 idx = (g_settings.netBlkIdx < CFG_NBLK_COUNT) ? g_settings.netBlkIdx : CFG_NBLK_256K;
+    return g_cfgNetBlkBytes[idx];
+}
+
+u32 te_get_batch_limit(void) {
+    u8 idx = (g_settings.netBatchIdx < CFG_NBATCH_COUNT) ? g_settings.netBatchIdx : CFG_NBATCH_1M;
+    return g_cfgNetBatchBytes[idx];
+}
 
 static Result make_utf16_path(FS_Path* outPath, u16* buf, size_t cap, const char* utf8) {
     size_t len = strlen(utf8);
@@ -38,7 +54,7 @@ static Result ensure_parent_dirs(FS_Archive arch, const char* fullPath) {
 }
 
 void te_configure_listen_socket(int sock) {
-    int yes = 1, bufSz = TE_SOCK_BUF_SIZE;
+    int yes = 1, bufSz = (int)te_get_sock_buf_size();
     setsockopt(sock, SOL_SOCKET, SO_REUSEADDR, &yes, sizeof(yes));
     setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &bufSz, sizeof(bufSz));
     setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &bufSz, sizeof(bufSz));
@@ -46,13 +62,16 @@ void te_configure_listen_socket(int sock) {
 }
 
 void te_configure_client_socket(int sock) {
-    int bufSz = TE_SOCK_BUF_SIZE;
+    int bufSz = (int)te_get_sock_buf_size();
     setsockopt(sock, SOL_SOCKET, SO_RCVBUF, &bufSz, sizeof(bufSz));
     setsockopt(sock, SOL_SOCKET, SO_SNDBUF, &bufSz, sizeof(bufSz));
     fcntl(sock, F_SETFL, fcntl(sock, F_GETFL, 0) | O_NONBLOCK);
 }
+
 int te_recv_chunk(int sock, u8* buf, int len, volatile bool* running, u64 timeoutMs) {
-    if(len > 32 * 1024) len = 32 * 1024;
+    int maxChunk = (int)te_get_sock_buf_size();
+    if(maxChunk < 16 * 1024) maxChunk = 16 * 1024;
+    if(len > maxChunk) len = maxChunk;
     u64 start = osGetTime();
     while(*running) {
         int r = recv(sock, buf, len, 0);
@@ -105,36 +124,44 @@ static bool write_block_sync(te_session_t* s, const u8* data, u32 len) {
         }
         done += w;
     }
-    s->writeOffset += len; return true;
+    s->writeOffset += len;
+    return true;
 }
 
 static void writer_thread_fn(void* arg) {
     te_session_t* s = (te_session_t*)arg;
-    u8* mergeBuf = (u8*)memalign(0x1000, 2 * 1024 * 1024);
+    u32 blkSz = s->blockSize;
+    u32 batchLimit = s->batchLimit;
+    u8* mergeBuf = (batchLimit > blkSz) ? (u8*)memalign(0x1000, batchLimit) : NULL;
+
     while(true) {
         LightLock_Lock(&s->lock);
         while(s->queued == 0 && !s->producerDone && !s->abort) CondVar_Wait(&s->notEmpty, &s->lock);
         if(s->abort || (s->producerDone && s->queued == 0)) { LightLock_Unlock(&s->lock); break; }
+
         u32 slot = s->readIdx, len = s->slotSizes[slot], batch = 1, totalLen = len;
         bool wraps = false;
-        while(batch < s->queued && totalLen + s->slotSizes[(slot + batch) % s->slotCount] <= (2 * 1024 * 1024)) {
-            u32 prevIdx = (slot + batch - 1) % s->slotCount;
-            u32 nextIdx = (slot + batch) % s->slotCount;
-            if(s->slotSizes[prevIdx] != TE_BLOCK_SIZE) break;
-            if(nextIdx < prevIdx) wraps = true;
-            totalLen += s->slotSizes[nextIdx];
-            batch++;
+        if(batchLimit > 0) {
+            while(batch < s->queued && totalLen + s->slotSizes[(slot + batch) % s->slotCount] <= batchLimit) {
+                u32 prevIdx = (slot + batch - 1) % s->slotCount;
+                u32 nextIdx = (slot + batch) % s->slotCount;
+                if(s->slotSizes[prevIdx] != blkSz) break;
+                if(nextIdx < prevIdx) wraps = true;
+                totalLen += s->slotSizes[nextIdx];
+                batch++;
+            }
         }
-        const u8* writePtr = s->storage + (size_t)slot * TE_BLOCK_SIZE;
+
+        const u8* writePtr = s->storage + (size_t)slot * blkSz;
         if(batch > 1) {
             if(!wraps) {
-                /* 连续且无回绕时可直接写 storage */
+                /* 连续且无回绕时可直接从环形池写出 */
             } else if(mergeBuf != NULL) {
                 size_t pos = 0;
                 for(u32 k = 0; k < batch; k++) {
                     u32 idx = (slot + k) % s->slotCount;
                     u32 sz = s->slotSizes[idx];
-                    memcpy(mergeBuf + pos, s->storage + (size_t)idx * TE_BLOCK_SIZE, sz);
+                    memcpy(mergeBuf + pos, s->storage + (size_t)idx * blkSz, sz);
                     pos += sz;
                 }
                 writePtr = mergeBuf;
@@ -143,33 +170,66 @@ static void writer_thread_fn(void* arg) {
                 totalLen = len;
             }
         }
+
         s->readIdx = (s->readIdx + batch) % s->slotCount;
         s->queued -= batch;
         LightLock_Unlock(&s->lock);
+
         bool ok = write_block_sync(s, writePtr, totalLen);
+
         LightLock_Lock(&s->lock);
-        s->inUse -= batch; if(s->tele) s->tele->queueUsed = s->inUse;
+        s->inUse -= batch;
+        if(s->tele) s->tele->queueUsed = s->inUse;
         if(!ok) { s->failed = true; s->abort = true; }
-        CondVar_Broadcast(&s->notFull); CondVar_Broadcast(&s->notEmpty);
+        CondVar_Broadcast(&s->notFull);
+        CondVar_Broadcast(&s->notEmpty);
         bool done = s->abort || (s->producerDone && s->queued == 0 && s->inUse == 0);
         LightLock_Unlock(&s->lock);
         if(done) break;
     }
     if(mergeBuf) free(mergeBuf);
 }
+
+static bool alloc_direct_block(te_session_t* s, fb_report_t* rep) {
+    u32 want = s->blockSize;
+    u32 cur = want;
+    while(cur >= 128 * 1024) {
+        s->storage = (u8*)memalign(0x1000, cur);
+        if(s->storage) {
+            if(cur < want) {
+                fb_report_add(rep, "单块:%luK->%luK(内存不足)",
+                    (unsigned long)(want / 1024), (unsigned long)(cur / 1024));
+            }
+            s->blockSize = cur;
+            return true;
+        }
+        cur /= 2;
+    }
+    return false;
+}
+
 bool te_session_begin(te_session_t* s, te_telemetry_t* tele, const char* relName, const char* saveDir, u64 totalSize, const u8* initBlock, u32 initLen, char* errOut, size_t errSize) {
     return te_session_begin_ex(s, tele, relName, saveDir, totalSize, initBlock, initLen, cia_ends_with_ext(relName), errOut, errSize);
 }
+
 bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relName, const char* saveDir, u64 totalSize, const u8* initBlock, u32 initLen, bool asCia, char* errOut, size_t errSize) {
-    memset(s, 0, sizeof(*s)); s->tele = tele; s->isCia = asCia;
+    memset(s, 0, sizeof(*s));
+    s->tele = tele;
+    s->isCia = asCia;
+    s->blockSize = te_get_block_size();
+    s->batchLimit = te_get_batch_limit();
+
     aptSetSleepAllowed(false);
     if(R_SUCCEEDED(FSUSER_GetPriority(&s->prevFsPrio)) && R_SUCCEEDED(FSUSER_SetPriority((u32)-16))) s->restoreFsPrio = true;
+
     if(tele) {
         snprintf(tele->currentFile, sizeof(tele->currentFile), "%s", relName);
         snprintf(tele->statusText, sizeof(tele->statusText), s->isCia ? "安装 CIA 中..." : "保存文件中...");
+        tele->degradeReport[0] = '\0';
         tele->processed = 0; tele->total = totalSize; tele->bytesPerSec = 0;
         tele->queueUsed = 0; tele->queueSlots = 0; tele->waitFullCount = 0; tele->active = true;
     }
+
     if(s->isCia) {
         if(R_FAILED(cia_prepare_and_start(initBlock, initLen, &s->ciaTitleId, &s->dstHandle, errOut, errSize))) {
             te_session_end(s, false, totalSize, errOut, errSize); return false;
@@ -187,27 +247,81 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
            R_FAILED(res = FSUSER_OpenFile(&s->dstHandle, s->sdmcArchive, fsp, FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
             snprintf(errOut, errSize, "OpenFile: 0x%08lX", (unsigned long)res); te_session_end(s, false, totalSize, errOut, errSize); return false;
         }
-        FSFILE_SetSize(s->dstHandle, 0); FSFILE_SetPriority(s->dstHandle, (u32)-16);
+        FSFILE_SetSize(s->dstHandle, 0);
+        FSFILE_SetPriority(s->dstHandle, (u32)-16);
     }
+
     if(initLen > 0) {
-        if(!write_block_sync(s, initBlock, initLen)) { snprintf(errOut, errSize, "%s", s->errDetail); te_session_end(s, false, totalSize, errOut, errSize); return false; }
+        if(!write_block_sync(s, initBlock, initLen)) {
+            snprintf(errOut, errSize, "%s", s->errDetail);
+            te_session_end(s, false, totalSize, errOut, errSize);
+            return false;
+        }
         if(tele) { tele->processed = s->writeOffset; if(tele->total < tele->processed) tele->total = tele->processed; }
     }
-    LightLock_Init(&s->lock); CondVar_Init(&s->notEmpty); CondVar_Init(&s->notFull);
-    for(u32 slots = TE_MAX_SLOTS; slots >= TE_MIN_SLOTS; slots /= 2) {
-        s->storage = (u8*)memalign(0x1000, (size_t)slots * TE_BLOCK_SIZE);
-        if(s->storage) {
+
+    LightLock_Init(&s->lock);
+    CondVar_Init(&s->notEmpty);
+    CondVar_Init(&s->notFull);
+
+    fb_report_t rep;
+    fb_report_reset(&rep);
+
+    u8 slotIdx = (g_settings.netSlotsIdx < CFG_NSLOT_COUNT) ? g_settings.netSlotsIdx : CFG_NSLOT_4;
+    u32 reqSlots = g_cfgNetSlotCounts[slotIdx];
+    if(reqSlots > TE_MAX_SLOTS) reqSlots = TE_MAX_SLOTS;
+
+    if(reqSlots == 0) {
+        /* 0槽: 明确走单次/直通流转路径，不分配环形队列与后台写线程 */
+        if(!alloc_direct_block(s, &rep)) {
+            snprintf(errOut, errSize, "Slot OOM (直通缓冲分配失败)");
+            te_session_end(s, false, totalSize, errOut, errSize);
+            return false;
+        }
+    } else {
+        bool sawMemFail = false, sawThFail = false;
+        for(u32 slots = reqSlots; slots >= TE_MIN_SLOTS; slots /= 2) {
+            s->storage = (u8*)memalign(0x1000, (size_t)slots * s->blockSize);
+            if(!s->storage) { sawMemFail = true; continue; }
             s->slotCount = slots;
             s->writerThread = threadCreate(writer_thread_fn, s, 0x10000, 0x20, 0, false);
-            if(s->writerThread) { s->asyncEnabled = true; if(tele) tele->queueSlots = slots; break; }
+            if(s->writerThread) {
+                s->asyncEnabled = true;
+                if(tele) tele->queueSlots = slots;
+                break;
+            }
+            sawThFail = true;
             free(s->storage); s->storage = NULL; s->slotCount = 0;
         }
+
+        if(s->asyncEnabled) {
+            if(s->slotCount < reqSlots) {
+                fb_report_add(&rep, "槽位:%lu->%lu(%s)",
+                    (unsigned long)reqSlots, (unsigned long)s->slotCount,
+                    (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
+            }
+        } else {
+            /* 16/8/4/2 全失败 -> 逐级回落到 0槽(直通) */
+            if(!alloc_direct_block(s, &rep)) {
+                snprintf(errOut, errSize, "Slot OOM (0槽128K失败)");
+                te_session_end(s, false, totalSize, errOut, errSize);
+                return false;
+            }
+            fb_report_add(&rep, "槽位:%lu->0直通(%s)",
+                (unsigned long)reqSlots,
+                (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
+        }
+    }
+
+    if(tele && fb_report_has(&rep)) {
+        snprintf(tele->degradeReport, sizeof(tele->degradeReport), "%s", fb_report_text(&rep));
     }
     return true;
 }
+
 bool te_session_acquire_slot(te_session_t* s, u8** outBuf, u32* outSlot, volatile bool* running, char* errOut, size_t errSize) {
     if(!s->asyncEnabled) {
-        if(!s->storage) s->storage = (u8*)memalign(0x1000, TE_BLOCK_SIZE);
+        if(!s->storage) s->storage = (u8*)memalign(0x1000, s->blockSize);
         if(!s->storage) { snprintf(errOut, errSize, "Slot OOM"); return false; }
         *outBuf = s->storage; *outSlot = 0; return true;
     }
@@ -215,8 +329,10 @@ bool te_session_acquire_slot(te_session_t* s, u8** outBuf, u32* outSlot, volatil
         LightLock_Lock(&s->lock);
         if(s->failed) { snprintf(errOut, errSize, "%s", s->errDetail); LightLock_Unlock(&s->lock); return false; }
         if(s->inUse < s->slotCount) {
-            *outSlot = s->writeIdx; *outBuf = s->storage + (size_t)s->writeIdx * TE_BLOCK_SIZE;
-            LightLock_Unlock(&s->lock); return true;
+            *outSlot = s->writeIdx;
+            *outBuf = s->storage + (size_t)s->writeIdx * s->blockSize;
+            LightLock_Unlock(&s->lock);
+            return true;
         }
         if(s->tele) s->tele->waitFullCount++;
         CondVar_WaitTimeout(&s->notFull, &s->lock, 25 * 1000 * 1000LL);
@@ -232,9 +348,14 @@ bool te_session_commit_slot(te_session_t* s, u32 slot, u32 len, char* errOut, si
     }
     LightLock_Lock(&s->lock);
     if(s->failed) { snprintf(errOut, errSize, "%s", s->errDetail); LightLock_Unlock(&s->lock); return false; }
-    s->slotSizes[slot] = len; s->writeIdx = (s->writeIdx + 1) % s->slotCount;
-    s->queued++; s->inUse++; if(s->tele) s->tele->queueUsed = s->inUse;
-    CondVar_Signal(&s->notEmpty); LightLock_Unlock(&s->lock); return true;
+    s->slotSizes[slot] = len;
+    s->writeIdx = (s->writeIdx + 1) % s->slotCount;
+    s->queued++;
+    s->inUse++;
+    if(s->tele) s->tele->queueUsed = s->inUse;
+    CondVar_Signal(&s->notEmpty);
+    LightLock_Unlock(&s->lock);
+    return true;
 }
 
 bool te_session_end(te_session_t* s, bool ok, u64 expectedTotal, char* errOut, size_t errSize) {
@@ -259,5 +380,6 @@ bool te_session_end(te_session_t* s, bool ok, u64 expectedTotal, char* errOut, s
     }
     if(s->restoreFsPrio) { FSUSER_SetPriority(s->prevFsPrio); s->restoreFsPrio = false; }
     if(s->tele) { s->tele->active = false; s->tele->queueUsed = 0; }
-    aptSetSleepAllowed(true); return ok;
+    aptSetSleepAllowed(true);
+    return ok;
 }

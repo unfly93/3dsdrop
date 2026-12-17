@@ -1,6 +1,8 @@
 #include "settings.h"
 #include "font12.h"
 #include "sound.h"
+#include <malloc.h>
+#include <stdint.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -43,6 +45,27 @@ static const char* const s_lblZlibMode[2]              = { "关(直通)", "开(z
 static const char* const s_lblZlibIn[CFG_ZIN_COUNT]    = { "16K", "32K", "64K" };
 
 app_settings_t g_settings;
+
+extern char* fake_heap_start;
+extern char* fake_heap_end;
+
+void settings_get_heap_mem(u32* outUsed, u32* outFree, u32* outTotal) {
+    struct mallinfo mi = mallinfo();
+    u32 total = 0;
+    if(fake_heap_end > fake_heap_start) {
+        total = (u32)((uintptr_t)fake_heap_end - (uintptr_t)fake_heap_start);
+    }
+    u32 used = (u32)mi.uordblks;
+    if(total == 0) {
+        used = osGetMemRegionUsed(MEMREGION_APPLICATION);
+        total = used + osGetMemRegionFree(MEMREGION_APPLICATION);
+    }
+    u32 freeB = (total > used) ? (total - used) : 0;
+    if(outUsed)  *outUsed  = used;
+    if(outFree)  *outFree  = freeB;
+    if(outTotal) *outTotal = total;
+}
+
 
 static bool is_new3ds(void) {
     bool n = false;
@@ -339,8 +362,8 @@ bool settings_menu_run(void) {
             }
 
             {
-                u32 memUsed = osGetMemRegionUsed(MEMREGION_APPLICATION);
-                u32 memFree = osGetMemRegionFree(MEMREGION_APPLICATION);
+                u32 memUsed = 0, memFree = 0;
+                settings_get_heap_mem(&memUsed, &memFree, NULL);
 
                 fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
                 fb_fill_rect(GFX_BOTTOM, 10, 10, 300, 44, RGB8(26, 32, 46));

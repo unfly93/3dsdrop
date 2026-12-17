@@ -319,11 +319,15 @@ static void handle_client(ls_ctx_t* c, int sock) {
         bool isCia = cia_ends_with_ext(target->name), ok = true;
         u8* initBuf = NULL; u32 initLen = 0; char errDetail[160] = "Transfer failed";
 
+        u32 reqBlk = te_get_block_size();
         if(isCia) {
-            initBuf = (u8*)memalign(0x1000, TE_BLOCK_SIZE);
+            while(reqBlk >= 128 * 1024 && !initBuf) {
+                initBuf = (u8*)memalign(0x1000, reqBlk);
+                if(!initBuf) reqBlk /= 2;
+            }
             if(!initBuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); free(rxBuf); close(sock); return; }
-            while(initLen < TE_BLOCK_SIZE && c->running) {
-                int r = br_read(&br, initBuf + initLen, TE_BLOCK_SIZE - initLen);
+            while(initLen < reqBlk && c->running) {
+                int r = br_read(&br, initBuf + initLen, reqBlk - initLen);
                 if(r > 0) initLen += (u32)r; else if(r == 0) break;
                 else { ok = false; snprintf(errDetail, sizeof(errDetail), "Recv CIA hdr failed"); break; }
             }
@@ -336,6 +340,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
         if(ok) ok = te_session_begin(&sess, &c->tele, target->name, c->saveDir, totalSize, initBuf, initLen, errDetail, sizeof(errDetail));
         free(initBuf);
 
+        u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
         c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
         u64 writtenTotal = initLen, lastTime = c->startMs; u32 bytesSince = initLen;
         while(ok && c->running && !c->cancelTransfer) {
@@ -343,8 +348,8 @@ static void handle_client(ls_ctx_t* c, int sock) {
             if(c->cancelTransfer) { ok = false; snprintf(errDetail, sizeof(errDetail), "已取消"); break; }
             if(!te_session_acquire_slot(&sess, &slotBuf, &slotIdx, &c->running, errDetail, sizeof(errDetail))) { ok = false; snprintf(errDetail, sizeof(errDetail), c->cancelTransfer ? "已取消" : "队列错误"); break; }
             u32 chunkLen = 0; bool hitEof = false;
-            while(chunkLen < TE_BLOCK_SIZE && c->running && !c->cancelTransfer) {
-                int r = br_read(&br, slotBuf + chunkLen, TE_BLOCK_SIZE - chunkLen);
+            while(chunkLen < sessBlk && c->running && !c->cancelTransfer) {
+                int r = br_read(&br, slotBuf + chunkLen, sessBlk - chunkLen);
                 if(r > 0) chunkLen += (u32)r; else if(r == 0) { hitEof = true; break; }
                 else { ok = false; bool peerStop = (!c->cancelTransfer && (errno == ECONNRESET || errno == EPIPE || errno == ECONNABORTED)); snprintf(errDetail, sizeof(errDetail), c->cancelTransfer ? "已取消" : (peerStop ? "对方已取消传输" : "读取错误 %d"), errno); break; }
             }
@@ -385,6 +390,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
         }
         free(rxBuf);
         char lmsg[88];
+        if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), "[降级] %.76s", c->tele.degradeReport); ls_log(c, lmsg); }
         if(ok) {
             send_resp(sock, 200, "OK", "text/plain", "");
             snprintf(c->idleStatus, sizeof(c->idleStatus), "空闲");
@@ -563,6 +569,7 @@ void localsend_srv_run(const char* ipStr) {
             fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
             fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
             font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "LocalSend 接收器"); fb_draw_topbar_status();
+            u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
             char t[1024];
             snprintf(t, sizeof(t),
                 "地址: %s:%d   目录: %s\n"
@@ -570,7 +577,8 @@ void localsend_srv_run(const char* ipStr) {
                 "文件: %s\n"
                 "进度: %.2f / %.2f MiB (%.1f%%)\n"
                 "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
-                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu",
+                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
+                "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
                 c->ipStr, LS_PORT, c->saveDir,
                 c->tele.active ? c->tele.statusText : c->idleStatus,
                 c->tele.currentFile[0] ? c->tele.currentFile : "-",
@@ -578,7 +586,9 @@ void localsend_srv_run(const char* ipStr) {
                 c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
                 c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
                 (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
-                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount);
+                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
+                (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
+                _hu / 1048576.0, _hf / 1048576.0);
             font12_draw_text(GFX_TOP, 12, 32, 376, RGB8(230, 236, 245), t);
             fb_draw_progress(GFX_TOP, 12, 204, 376, 20, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
 

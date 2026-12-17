@@ -38,8 +38,10 @@ static void* s_socBuf = NULL;
 
 static Result init_services(void) {
     APT_CheckNew3DS(&s_isN3ds);
-    u32 socSz = s_isN3ds ? 0x200000 : 0x100000;
+    u8 socIdx = (g_settings.netSocBufIdx < CFG_SOC_COUNT) ? g_settings.netSocBufIdx : CFG_SOC_1M;
+    u32 socSz = g_cfgSocBufBytes[socIdx];
     s_socBuf = memalign(0x1000, socSz);
+    if(!s_socBuf && socSz > 0x100000) { socSz = 0x100000; s_socBuf = memalign(0x1000, socSz); }
     if(!s_socBuf) return -1;
 
     Handle tmp = 0;

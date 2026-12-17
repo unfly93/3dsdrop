@@ -161,6 +161,7 @@ void settings_fill_defaults(app_settings_t* cfg);
 void settings_clamp(app_settings_t* cfg);
 void settings_init(void);
 bool settings_save(void);
+void settings_get_heap_mem(u32* outUsed, u32* outFree, u32* outTotal);
 
 /* 统一设置菜单（SELECT 调出），返回 true 表示用户保存了新配置 */
 bool settings_menu_run(void);
