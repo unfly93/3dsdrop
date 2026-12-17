@@ -335,7 +335,7 @@ void bridge_srv_run(const char* ipStr) {
             else if(!c->tele.active) break;
         }
         if(!c->tele.active && (down & KEY_X)) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
-        if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; br_log(c, c->ciaInstallMode ? "[模式] CIA自动安装" : "[模式] 仅保存文件(不安装)"); needDraw = true; }
+        if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); br_log(c, c->ciaInstallMode ? "[模式] CIA自动安装(已保存)" : "[模式] 仅保存文件(已保存)"); needDraw = true; }
         if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); c->useZlib = (g_settings.netBridgeZlib != 0); needDraw = true; botSync = 2; }
         u64 nowMs = osGetTime();
         if(c->log.seq != prevLog) botSync = 2;
