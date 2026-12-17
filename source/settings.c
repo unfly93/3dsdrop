@@ -247,7 +247,7 @@ bool settings_menu_run(void) {
     const int netCnt   = (int)(sizeof(netItems) / sizeof(netItems[0]));
 
     gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
 
     int tab = 0; /* 0: 本地块, 1: 网络块 */
     int cur = 0;
@@ -305,11 +305,11 @@ bool settings_menu_run(void) {
         }
 
         if(needTop || needBot) {
+            needTop = false; needBot = false;
             items = (tab == 0) ? localItems : netItems;
             cnt = (tab == 0) ? localCnt : netCnt;
 
-            if(needTop) {
-                needTop = false;
+            {
                 fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
                 fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(36, 78, 130));
                 font12_draw_text(GFX_TOP, 10, 6, 220, RGB8(255, 255, 255), "性能与调优设置");
@@ -338,8 +338,7 @@ bool settings_menu_run(void) {
                 }
             }
 
-            if(needBot) {
-                needBot = false;
+            {
                 u32 memUsed = osGetMemRegionUsed(MEMREGION_APPLICATION);
                 u32 memFree = osGetMemRegionFree(MEMREGION_APPLICATION);
 

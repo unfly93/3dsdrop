@@ -520,8 +520,8 @@ void web_srv_run(const char* ipStr) {
     if(!c->worker && core == 2) c->worker = threadCreate(web_worker, c, 0x14000, 0x18, 1, false);
 
     gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, false);
-    bool needDraw = true, needBot = true, prevAct = false;
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    bool needDraw = true, prevAct = false; int botSync = 2;
     u64 prevP = ~0ULL, prevS = ~0ULL, lastDraw = 0; u32 prevLog = ~0U;
     char prevF[256] = {0}, prevSt[160] = {0}, prevId[160] = {0};
     while(aptMainLoop()) {
@@ -531,9 +531,10 @@ void web_srv_run(const char* ipStr) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
         }
-        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); needDraw = true; needBot = true; }
+        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); needDraw = true; botSync = 2; }
         u64 nowMs = osGetTime();
-        if(c->logSeq != prevLog) needBot = true;
+        if(c->logSeq != prevLog) botSync = 2;
+        if(botSync > 0) needDraw = true;
         if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
         if(needDraw) {
@@ -566,8 +567,8 @@ void web_srv_run(const char* ipStr) {
             font12_draw_text(GFX_TOP, 12, 30, 376, RGB8(230, 236, 245), t);
             fb_draw_progress(GFX_TOP, 12, 206, 376, 18, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
 
-            if(needBot) {
-            needBot = false;
+            if(botSync > 0) {
+            botSync--;
             fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
             font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(130, 230, 190), "操作日志:");
             int ly = 32;

@@ -114,7 +114,7 @@ int main(int argc, char* argv[]) {
     (void)argc; (void)argv;
     gfxInitDefault();
     gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, false);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
     romfsInit();
     font12_init("romfs:/font12.bin");
     sound_init();
@@ -148,16 +148,14 @@ int main(int argc, char* argv[]) {
             else if(sel == 1) web_srv_run(ipStr);
             else if(sel == 2) cia_browser_run();
             else bridge_srv_run(ipStr);
-            gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, false);
+            gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
             redraw = true; redrawTop = true;
         }
         if(osGetTime() - lastTick >= 5000) { refresh_local_ip(ipStr, sizeof(ipStr)); redrawTop = true; lastTick = osGetTime(); }
         if(redraw || redrawTop) {
-            bool drawBot = redraw;
             redraw = false; redrawTop = false;
             draw_top_dashboard(ipStr, srvRes, sel);
 
-            if(drawBot) {
             fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
 
             fb_fill_rect(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(37,99,235) : RGB8(32,39,54));
@@ -177,7 +175,6 @@ int main(int argc, char* argv[]) {
             font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge");
 
             font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), "[SELECT] 设置   [START] 退出程序");
-            }
             gfxFlushBuffers();
             gfxSwapBuffers();
         }
