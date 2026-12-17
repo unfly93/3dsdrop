@@ -151,7 +151,7 @@ static bool cb_scan(cb_ctx_t* c, int keepCur) { return R_SUCCEEDED(cb_scan_ex(c,
 #endif
 
 static const char* const s_cbBlkNames[CFG_LBLK_COUNT] = {
-    "128K", "256K", "512K", "1M", "2M", "4M"
+    "128K", "256K", "512K", "1M", "2M"
 };
 
 static void cb_apply_arch_prio(FS_Archive arch) {
@@ -175,8 +175,8 @@ static u32 cb_calc_cfg_buf_bytes(void) {
 
 typedef struct {
     Handle fh;
-    u8* bufs[3];
-    u32 slotLen[3];
+    u8* bufs[5];
+    u32 slotLen[5];
     int ringCap;
     int head;
     int tail;
@@ -302,7 +302,7 @@ static void cb_draw_install_ui(
         font12_draw_text(GFX_TOP, 14, y + 2, 372, RGB8(147, 197, 253), pline);
     }
 
-    font12_draw_text(GFX_TOP, 14, 184, 372, RGB8(148, 163, 184), "[B] 取消安装");
+    font12_draw_text(GFX_TOP, 14, 184, 372, RGB8(148, 163, 184), "[长按B] 取消安装");
     fb_draw_progress(GFX_TOP, 14, 204, 372, 20, fsz ? (float)off / (float)fsz : 0.0f,
         RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
     if(botSync && *botSync > 0) {
@@ -322,10 +322,11 @@ static void cb_draw_install_ui(
     }
     gfxFlushBuffers();
     gfxSwapBuffers();
+    gspWaitForVBlank();
 }
 
-static bool cb_alloc_buffers(u8* bufs[3], u32 blkSz, int count) {
-    for(int i = 0; i < 3; i++) bufs[i] = NULL;
+static bool cb_alloc_buffers(u8* bufs[5], u32 blkSz, int count) {
+    for(int i = 0; i < 5; i++) bufs[i] = NULL;
     for(int i = 0; i < count; i++) {
         bufs[i] = (u8*)memalign(0x1000, blkSz);
         if(!bufs[i]) {
@@ -360,7 +361,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     bool perfDebug = (g_settings.localPerfDebug != 0);
 
     /* 无阻塞逐级回落分配：先降预读槽位 -> 退单缓冲 -> 按 2M->1M->512K->256K->128K 降块 */
-    u8* bufs[3] = { NULL, NULL, NULL };
+    u8* bufs[5] = { NULL, NULL, NULL, NULL, NULL };
     int actualBlkIdx = reqBlkIdx;
     int actualBufCnt = reqBufCnt;
     bool allocated = false;
@@ -368,15 +369,16 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     if(cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[reqBlkIdx], reqBufCnt)) {
         allocated = true;
     } else {
-        if(reqBufCnt == 3 && cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[reqBlkIdx], 2)) {
-            actualBufCnt = 2;
-            allocated = true;
-            fb_report_add(&rep, "预读槽:2->1(内存不足)");
-        } else if(reqBufCnt >= 2 && cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[reqBlkIdx], 1)) {
-            actualBufCnt = 1;
-            allocated = true;
-            fb_report_add(&rep, "双缓冲->单缓冲(内存不足)");
-        } else {
+        for(int cnt = reqBufCnt - 1; cnt >= 1; cnt--) {
+            if(cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[reqBlkIdx], cnt)) {
+                actualBufCnt = cnt;
+                allocated = true;
+                if(cnt >= 2) fb_report_add(&rep, "预读槽:%d->%d(内存不足)", reqBufCnt - 1, cnt - 1);
+                else fb_report_add(&rep, "多缓冲->单缓冲(内存不足)");
+                break;
+            }
+        }
+        if(!allocated) {
             actualBufCnt = 1;
             for(int idx = reqBlkIdx - 1; idx >= CFG_LBLK_128K; idx--) {
                 if(cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[idx], 1)) {
@@ -489,9 +491,11 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 }
             }
 
+            char pfTag[24];
+            if(pfActive) snprintf(pfTag, sizeof(pfTag), " 核2×%d槽", actualBufCnt - 1);
+            else snprintf(pfTag, sizeof(pfTag), "%s", actualBufCnt >= 2 ? " 双缓同步" : " 单缓同步");
             snprintf(modeTag, sizeof(modeTag), "%s%s%s%s",
-                s_cbBlkNames[actualBlkIdx],
-                pfActive ? (actualBufCnt == 3 ? " 核2×2槽" : " 核2×1槽") : (actualBufCnt >= 2 ? " 双缓同步" : " 单缓同步"),
+                s_cbBlkNames[actualBlkIdx], pfTag,
                 refMs == 0 ? " 不刷新" : "",
                 perfDebug ? " DBG" : "");
 
@@ -508,7 +512,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
             int curSlot = 0;
             while(ok && off < fsz && aptMainLoop()) {
                 hidScanInput();
-                if(hidKeysDown() & KEY_B) {
+                if((hidKeysDown() | hidKeysHeld()) & KEY_B) {
                     ok = false; canceled = true; snprintf(err, errSz, "已取消安装"); break;
                 }
 
@@ -617,7 +621,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     if(restFsPrio) FSUSER_SetPriority(prevFsPrio);
     if(restThPrio) svcSetThreadPriority(CUR_THREAD_HANDLE, origThPrio);
     aptSetSleepAllowed(true);
-    for(int i = 0; i < 3; i++) { if(bufs[i]) free(bufs[i]); }
+    for(int i = 0; i < 5; i++) { if(bufs[i]) free(bufs[i]); }
     if(ok && delAfter) cb_del_file(c->arch, fullPath);
     if(ok) sound_play_ok(); else if(!canceled) sound_play_err();
     return ok;

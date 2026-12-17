@@ -4,6 +4,7 @@
 #include "sound.h"
 #include "transfer_engine.h"
 #include "settings.h"
+#include "dir_picker.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -23,7 +24,7 @@
 #define BR_DISC_RSP "CIA_BRIDGE_FBI_V1;tcp=5000"
 
 typedef struct {
-    volatile bool running, cancelTransfer, useZlib, batchActive;
+    volatile bool running, cancelTransfer, useZlib, batchActive, ciaInstallMode;
     Thread worker; int tcpSock, udpSock;
     char ipStr[32], saveDir[256], idleStatus[160];
     char logs[8][88]; int logCnt; u32 logSeq;
@@ -112,7 +113,7 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
         const char* nl = strstr(p, "\r\n"); if(!nl || nl >= bend) break; p = nl + 2;
     }
     u8* pre = (u8*)(bend + 4); int preLen = hlen - (int)(bend + 4 - hdr), prePos = 0;
-    bool isCia = cia_ends_with_ext(name), ok = true, zDone = false;
+    bool isCia = c->ciaInstallMode && cia_ends_with_ext(name), ok = true, zDone = false;
     u64 expectTot = isZlib ? 0 : contentLen;
     u32 zInSz = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K];
     z_stream zs = {0}; u8* zIn = NULL;
@@ -265,10 +266,10 @@ static void br_worker(void* arg) {
 
 void bridge_srv_run(const char* ipStr) {
     br_ctx_t* c = (br_ctx_t*)calloc(1, sizeof(br_ctx_t)); if(!c) return;
-    c->running = true; c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
+    c->running = true; c->ciaInstallMode = true; c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 CIA Bridge 连接...");
-    br_load_dir(c);
+    dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
 
     c->tcpSock = socket(AF_INET, SOCK_STREAM, 0);
     if(c->tcpSock >= 0) {
@@ -301,7 +302,8 @@ void bridge_srv_run(const char* ipStr) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
         }
-        if(!c->tele.active && (down & KEY_X)) { c->useZlib = !c->useZlib; g_settings.netBridgeZlib = c->useZlib ? 1 : 0; settings_save(); needDraw = true; }
+        if(!c->tele.active && (down & KEY_X)) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
+        if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; br_log(c, c->ciaInstallMode ? "[模式] CIA自动安装" : "[模式] 仅保存文件(不安装)"); needDraw = true; }
         if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); c->useZlib = (g_settings.netBridgeZlib != 0); needDraw = true; botSync = 2; }
         u64 nowMs = osGetTime();
         if(c->logSeq != prevLog) botSync = 2;
@@ -320,15 +322,15 @@ void bridge_srv_run(const char* ipStr) {
             u32 _zInK = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K] / 1024;
             char t[1024];
             snprintf(t, sizeof(t),
-                "地址: %s:%d   zlib: %s (zIn:%luK)\n"
-                "状态: %s\n"
+                "地址: %s:%d   目录: %s\n"
+                "状态: %s   [CIA:%s]  zlib:%s(%luK)\n"
                 "文件: %s\n"
                 "进度: %.2f / %.2f MiB (%.1f%%)\n"
                 "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
                 "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
                 "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
-                c->ipStr, BR_TCP_PORT, c->useZlib ? "开" : "关", (unsigned long)_zInK,
-                c->tele.active ? c->tele.statusText : c->idleStatus,
+                c->ipStr, BR_TCP_PORT, c->saveDir,
+                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存", c->useZlib ? "开" : "关", (unsigned long)_zInK,
                 c->tele.currentFile[0] ? c->tele.currentFile : "-",
                 c->tele.processed/1048576.0, c->tele.total/1048576.0,
                 c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
@@ -354,7 +356,7 @@ void bridge_srv_run(const char* ipStr) {
                 font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(253, 186, 116), "操作日志:");
                 int ly = 32;
                 for(int i = 0; i < c->logCnt && ly < 192; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
-                font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]zlib [SEL]设置 [B]取消/返回 [START]退出");
+                font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
             }
             gfxFlushBuffers(); gfxSwapBuffers();
             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);

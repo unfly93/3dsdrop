@@ -284,7 +284,8 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
         }
     } else {
         bool sawMemFail = false, sawThFail = false;
-        for(u32 slots = reqSlots; slots >= TE_MIN_SLOTS; slots /= 2) {
+        for(int si = (int)slotIdx; si >= CFG_NSLOT_2; si--) {
+            u32 slots = g_cfgNetSlotCounts[si];
             s->storage = (u8*)memalign(0x1000, (size_t)slots * s->blockSize);
             if(!s->storage) { sawMemFail = true; continue; }
             s->slotCount = slots;

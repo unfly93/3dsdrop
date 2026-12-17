@@ -7,7 +7,7 @@
 
 #define TE_BLOCK_SIZE    (256 * 1024)
 #define TE_SOCK_BUF_SIZE (32 * 1024)
-#define TE_MAX_SLOTS     16
+#define TE_MAX_SLOTS     32
 #define TE_MIN_SLOTS     2
 
 typedef struct {

@@ -4,6 +4,7 @@
 #include "sound.h"
 #include "transfer_engine.h"
 #include "settings.h"
+#include "dir_picker.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -32,7 +33,7 @@ static const char* const LS_DIRS[] = {"sdmc:/LocalSend","sdmc:/","sdmc:/3ds","sd
 
 typedef struct { char id[64], name[256], token[32]; u64 size; } ls_file_t;
 typedef struct {
-    volatile bool running; volatile bool cancelTransfer; Thread worker; int tcpSock, udpSock;
+    volatile bool running; volatile bool cancelTransfer; volatile bool ciaInstallMode; Thread worker; int tcpSock, udpSock;
     ls_file_t files[LS_MAX_FILES]; int fileCount;
     char dirs[LS_MAX_DIRS][256]; int dirCount;
     char saveDir[256]; int presetIdx; char ipStr[32], idleStatus[160];
@@ -137,7 +138,7 @@ static void get_q(const char* path, const char* k, char* out, size_t sz) {
 
 typedef struct {
     int sock; volatile bool* running; volatile bool* cancel; const u8* preBuf; int preLen, prePos;
-    u8* rxBuf; int rxPos, rxLen; bool isChunked, hasCL, chunkCrlf, eof, err;
+    u8* rxBuf; int rxPos, rxLen, rxCap; bool isChunked, hasCL, chunkCrlf, eof, err;
     u64 contentRem, chunkRem;
 } br_t;
 
@@ -172,11 +173,11 @@ static int ls_recv(br_t* r, u8* dst, int len) {
 static bool br_fill(br_t* r) {
     r->rxPos = r->rxLen = 0;
     if(r->prePos < r->preLen) {
-        int n = r->preLen - r->prePos; if(n > LS_RX_BUF_SIZE) n = LS_RX_BUF_SIZE;
+        int n = r->preLen - r->prePos; if(n > r->rxCap) n = r->rxCap;
         memcpy(r->rxBuf, r->preBuf + r->prePos, (size_t)n); r->prePos += n; r->rxLen = n; return true;
     }
     if(r->cancel && *r->cancel) { r->err = true; return false; }
-    int n = ls_recv(r, r->rxBuf, LS_RX_BUF_SIZE);
+    int n = ls_recv(r, r->rxBuf, r->rxCap);
     if(r->cancel && *r->cancel) { r->err = true; return false; }
     if(n > 0) { r->rxLen = n; return true; }
     if(n == 0) r->eof = true; else r->err = true; return false;
@@ -190,7 +191,7 @@ static int br_raw(br_t* r, u8* dst, u32 len) {
     if(!len) return 0;
     if(r->rxPos < r->rxLen) { u32 av = (u32)(r->rxLen - r->rxPos), tk = len < av ? len : av; memcpy(dst, r->rxBuf + r->rxPos, tk); r->rxPos += (int)tk; return (int)tk; }
     if(r->prePos < r->preLen) { u32 av = (u32)(r->preLen - r->prePos), tk = len < av ? len : av; memcpy(dst, r->preBuf + r->prePos, tk); r->prePos += (int)tk; return (int)tk; }
-    if(len >= LS_RX_BUF_SIZE || !r->isChunked) {
+    if((int)len >= r->rxCap || !r->isChunked) {
         if(r->cancel && *r->cancel) { r->err = true; return -1; }
         int n = ls_recv(r, dst, (int)len);
         if(r->cancel && *r->cancel) { r->err = true; return -1; }
@@ -259,12 +260,13 @@ static void handle_client(ls_ctx_t* c, int sock) {
     sscanf(hdr, "%15s %511s", method, path);
     u64 contentLen = 0; bool hasCL = hdr_cl(hdr, &contentLen), isChunked = hdr_chunked(hdr);
 
-    u8* rxBuf = (u8*)malloc(LS_RX_BUF_SIZE);
+    int rxCap = (int)settings_get_ls_rx_buf_bytes();
+    u8* rxBuf = (u8*)malloc((size_t)rxCap);
     if(!rxBuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); close(sock); return; }
 
     br_t br = {0};
     br.sock = sock; br.running = &c->running; br.cancel = &c->cancelTransfer; br.preBuf = (const u8*)(hdr + hdrBytes);
-    br.preLen = hdrLen - hdrBytes; br.rxBuf = rxBuf;
+    br.preLen = hdrLen - hdrBytes; br.rxBuf = rxBuf; br.rxCap = rxCap;
     br.isChunked = isChunked; br.hasCL = hasCL; br.contentRem = contentLen;
 
     const char* infoJson = "{\"alias\":\"Nintendo 3DS (Lite)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-localsend-lite-001\",\"port\":53317,\"protocol\":\"http\",\"download\":false}";
@@ -316,7 +318,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
 
         c->cancelTransfer = false;
         u64 totalSize = hasCL ? contentLen : target->size;
-        bool isCia = cia_ends_with_ext(target->name), ok = true;
+        bool isCia = c->ciaInstallMode && cia_ends_with_ext(target->name), ok = true;
         u8* initBuf = NULL; u32 initLen = 0; char errDetail[160] = "Transfer failed";
 
         u32 reqBlk = te_get_block_size();
@@ -340,7 +342,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
         }
 
         te_session_t sess = {0};
-        if(ok) ok = te_session_begin(&sess, &c->tele, target->name, c->saveDir, totalSize, initBuf, initLen, errDetail, sizeof(errDetail));
+        if(ok) ok = te_session_begin_ex(&sess, &c->tele, target->name, c->saveDir, totalSize, initBuf, initLen, isCia, errDetail, sizeof(errDetail));
         if(ok) c->tele.recvTicks += initRecvTicks;
         free(initBuf);
 
@@ -523,10 +525,10 @@ static void dir_swkbd(ls_ctx_t* c) {
 
 void localsend_srv_run(const char* ipStr) {
     ls_ctx_t* c = (ls_ctx_t*)calloc(1, sizeof(ls_ctx_t)); if(!c) return;
-    c->running = true; c->tcpSock = c->udpSock = -1;
+    c->running = true; c->ciaInstallMode = true; c->tcpSock = c->udpSock = -1;
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 LocalSend 发送...");
-    load_dir(c);
+    dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
 
     c->tcpSock = socket(AF_INET, SOCK_STREAM, 0);
     if(c->tcpSock >= 0) {
@@ -566,8 +568,8 @@ void localsend_srv_run(const char* ipStr) {
             else if(!c->tele.active) break;
         }
         if(!c->tele.active) {
-            if(down & KEY_Y) { c->presetIdx = (c->presetIdx + 1) % c->dirCount; snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[c->presetIdx]); save_dir(c->saveDir); needDraw = true; }
-            else if(down & KEY_X) { dir_swkbd(c); needDraw = true; botSync = 2; }
+            if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; ls_log(c, c->ciaInstallMode ? "[模式] CIA自动安装" : "[模式] 仅保存文件(不安装)"); needDraw = true; }
+            else if(down & KEY_X) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
             else if(down & KEY_SELECT) { settings_menu_run(); needDraw = true; botSync = 2; }
         }
         u64 nowMs = osGetTime();
@@ -589,14 +591,14 @@ void localsend_srv_run(const char* ipStr) {
             char t[1024];
             snprintf(t, sizeof(t),
                 "地址: %s:%d   目录: %s\n"
-                "状态: %s\n"
+                "状态: %s   [CIA:%s]\n"
                 "文件: %s\n"
                 "进度: %.2f / %.2f MiB (%.1f%%)\n"
                 "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
                 "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
                 "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
                 c->ipStr, LS_PORT, c->saveDir,
-                c->tele.active ? c->tele.statusText : c->idleStatus,
+                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存",
                 c->tele.currentFile[0] ? c->tele.currentFile : "-",
                 c->tele.processed/1048576.0, c->tele.total/1048576.0,
                 c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
@@ -623,7 +625,7 @@ void localsend_srv_run(const char* ipStr) {
             font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(140, 190, 255), "操作日志:");
             int ly = 32;
             for(int i = 0; i < c->logCnt && ly < 192; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
-            font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]管目录 [Y]切目录 [SEL]设置 [B]取消/返回");
+            font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
             }
             gfxFlushBuffers();
             gfxSwapBuffers();

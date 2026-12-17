@@ -13,14 +13,13 @@
 
 /* ================= 枚举与档位数量（与档位数组一一对应） ================= */
 
-/* 本地单块缓冲 (6档): 0:128K / 1:256K / 2:512K / 3:1M / 4:2M / 5:4M */
+/* 本地单块缓冲 (5档): 0:128K / 1:256K / 2:512K / 3:1M / 4:2M */
 enum {
     CFG_LBLK_128K = 0,
     CFG_LBLK_256K = 1,
     CFG_LBLK_512K = 2,
     CFG_LBLK_1M   = 3,
     CFG_LBLK_2M   = 4,
-    CFG_LBLK_4M   = 5,
     CFG_LBLK_COUNT
 };
 
@@ -58,10 +57,12 @@ enum {
     CFG_REF_COUNT
 };
 
-/* soc 缓冲池大小 (2档, 重启生效): 0:1M / 1:2M */
+/* soc 缓冲池大小 (4档, 重启生效): 0:1M / 1:2M / 2:3M / 3:4M */
 enum {
     CFG_SOC_1M = 0,
     CFG_SOC_2M = 1,
+    CFG_SOC_3M = 2,
+    CFG_SOC_4M = 3,
     CFG_SOC_COUNT
 };
 
@@ -72,38 +73,53 @@ enum {
     CFG_SOCK_COUNT
 };
 
-/* 网络流转单块大小 (3档): 0:128K / 1:256K / 2:512K */
+/* LocalSend 内部接收缓冲 LS_RX_BUF_SIZE (3档): 0:32K / 1:64K / 2:128K */
+enum {
+    CFG_LSRX_32K  = 0,
+    CFG_LSRX_64K  = 1,
+    CFG_LSRX_128K = 2,
+    CFG_LSRX_COUNT
+};
+
+/* 网络流转单块大小 (5档): 0:128K / 1:256K / 2:512K / 3:1M / 4:2M */
 enum {
     CFG_NBLK_128K = 0,
     CFG_NBLK_256K = 1,
     CFG_NBLK_512K = 2,
+    CFG_NBLK_1M   = 3,
+    CFG_NBLK_2M   = 4,
     CFG_NBLK_COUNT
 };
 
-/* 传输引擎槽位数量 (5档): 0:0槽(单次/直通) / 1:2槽 / 2:4槽 / 3:8槽 / 4:16槽 */
+/* 传输引擎槽位数量 (7档): 0:0槽(直通) / 1:2槽 / 2:4槽 / 3:8槽 / 4:16槽 / 5:24槽 / 6:32槽 */
 enum {
     CFG_NSLOT_0  = 0,
     CFG_NSLOT_2  = 1,
     CFG_NSLOT_4  = 2,
     CFG_NSLOT_8  = 3,
     CFG_NSLOT_16 = 4,
+    CFG_NSLOT_24 = 5,
+    CFG_NSLOT_32 = 6,
     CFG_NSLOT_COUNT
 };
 
-/* 传输引擎合批上限 (4档): 0:关闭 / 1:512K / 2:1M / 3:2M */
+/* 传输引擎合批上限 (5档): 0:关闭 / 1:512K / 2:1M / 3:2M / 4:4M */
 enum {
     CFG_NBATCH_OFF  = 0,
     CFG_NBATCH_512K = 1,
     CFG_NBATCH_1M   = 2,
     CFG_NBATCH_2M   = 3,
+    CFG_NBATCH_4M   = 4,
     CFG_NBATCH_COUNT
 };
 
-/* zlib 输入缓冲 zIn (3档): 0:16K / 1:32K / 2:64K */
+/* zlib 输入缓冲 zIn (5档): 0:16K / 1:32K / 2:64K / 3:128K / 4:256K */
 enum {
-    CFG_ZIN_16K = 0,
-    CFG_ZIN_32K = 1,
-    CFG_ZIN_64K = 2,
+    CFG_ZIN_16K  = 0,
+    CFG_ZIN_32K  = 1,
+    CFG_ZIN_64K  = 2,
+    CFG_ZIN_128K = 3,
+    CFG_ZIN_256K = 4,
     CFG_ZIN_COUNT
 };
 
@@ -115,16 +131,17 @@ extern const u32 g_cfgRefreshMs[CFG_REF_COUNT];
 
 extern const u32 g_cfgSocBufBytes[CFG_SOC_COUNT];
 extern const u32 g_cfgSockBufBytes[CFG_SOCK_COUNT];
+extern const u32 g_cfgLsRxBufBytes[CFG_LSRX_COUNT];
 extern const u32 g_cfgNetBlkBytes[CFG_NBLK_COUNT];
 extern const u32 g_cfgNetSlotCounts[CFG_NSLOT_COUNT];
 extern const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT];
 extern const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT];
 
-/* ================= 全局配置结构体（与落盘字段一一对应） ================= */
+/* ================= 全局配置结构体 ================= */
 typedef struct {
     /* 本地块（本地 CIA 安装） */
     u8 localPerfDebug;     /* 0:关 / 1:开（调试打点） */
-    u8 localBlkIdx;        /* 0..5 -> 128K..4M */
+    u8 localBlkIdx;        /* 0..4 -> 128K..2M */
     u8 localDblBuf;        /* 0:关 / 1:开 */
     u8 localPrefetch;      /* 0:关(同步读) / 1:开(New3DS核2) */
     u8 localPrefetchSlots; /* 0:1槽 / 1:2槽 */
@@ -133,13 +150,14 @@ typedef struct {
 
     /* 网络块 */
     u8 netPerfDebug;       /* 0:关 / 1:开（网络调试打点） */
-    u8 netSocBufIdx;       /* 0:1M / 1:2M（重启生效） */
+    u8 netSocBufIdx;       /* 0..3 -> 1M/2M/3M/4M（重启生效） */
     u8 netSockBufIdx;      /* 0:16K / 1:32K */
-    u8 netBlkIdx;          /* 0:128K / 1:256K / 2:512K */
-    u8 netSlotsIdx;        /* 0:0槽直通 / 1:2 / 2:4 / 3:8 / 4:16 */
-    u8 netBatchIdx;        /* 0:关 / 1:512K / 2:1M / 3:2M */
+    u8 netLsRxBufIdx;      /* 0..2 -> 32K/64K/128K */
+    u8 netBlkIdx;          /* 0..4 -> 128K..2M */
+    u8 netSlotsIdx;        /* 0..6 -> 0/2/4/8/16/24/32槽 */
+    u8 netBatchIdx;        /* 0..4 -> 关闭/512K/1M/2M/4M */
     u8 netBridgeZlib;      /* 0:关(直通) / 1:开(zlib) */
-    u8 netZlibInIdx;       /* 0:16K / 1:32K / 2:64K */
+    u8 netZlibInIdx;       /* 0..4 -> 16K..256K */
 } app_settings_t;
 
 extern app_settings_t g_settings;
@@ -148,9 +166,10 @@ void settings_fill_defaults(app_settings_t* cfg);
 void settings_clamp(app_settings_t* cfg);
 void settings_init(void);
 bool settings_save(void);
+u32  settings_get_ls_rx_buf_bytes(void);
 void settings_get_heap_mem(u32* outUsed, u32* outFree, u32* outTotal);
 
-/* 统一设置菜单（SELECT 调出），返回 true 表示用户保存了新配置 */
+/* 统一设置菜单（SELECT 调出），按 A 保存不退出，按 B/SELECT 返回 */
 bool settings_menu_run(void);
 
 /* ================= 通用无阻塞降级记录与浓缩结束报告 ================= */
