@@ -1,0 +1,938 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark light">
+<title>3DS 文件管理</title>
+<style>
+:root{
+  --bg:#12161f;--card:#1b2230;--ink:#e6ecf5;--muted:#94a3b8;--line:#2d374b;
+  --accent:#3b82f6;--onaccent:#ffffff;--soft:#1e3a8a;--danger:#ef4444;--success:#22c55e;--warning:#f59e0b;
+  --r:10px;--rs:8px;--bw:1px;--ease:cubic-bezier(.2,.8,.2,1);--spring:cubic-bezier(.3,1.4,.5,1);
+  --shadow:0 10px 30px rgba(0,0,0,.35);--fast:.16s;--mid:.24s;
+}
+*{box-sizing:border-box}
+[hidden]{display:none!important}
+html,body{height:100%}
+body{
+  margin:0;background:var(--bg);color:var(--ink);
+  font:14px/1.45 system-ui,-apple-system,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;
+  -webkit-font-smoothing:antialiased;overflow:hidden;
+}
+button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+input{font:inherit;color:var(--ink);background:var(--bg);border:var(--bw) solid var(--line);border-radius:var(--rs);padding:8px 10px;outline:none}
+input:focus{border-color:var(--accent);box-shadow:0 0 0 3px var(--soft)}
+::selection{background:var(--accent);color:var(--onaccent)}
+::-webkit-scrollbar{width:10px;height:10px}
+::-webkit-scrollbar-thumb{background:var(--line);border-radius:10px;border:3px solid transparent;background-clip:padding-box}
+
+.ic{
+  --s:20px;display:inline-block;flex:none;width:var(--s);height:var(--s);background:currentColor;
+  -webkit-mask:url(/icons.png) no-repeat;mask:url(/icons.png) no-repeat;
+  -webkit-mask-size:calc(var(--s)*16) auto;mask-size:calc(var(--s)*16) auto;
+  -webkit-mask-position:calc(var(--c)*var(--s)*-1) calc(var(--r)*var(--s)*-1);
+  mask-position:calc(var(--c)*var(--s)*-1) calc(var(--r)*var(--s)*-1);
+}
+.ic.s16{--s:16px}.ic.s24{--s:24px}.ic.s32{--s:32px}.ic.s48{--s:48px}
+
+.btn{
+  display:inline-flex;align-items:center;gap:7px;padding:8px 14px;border-radius:var(--rs);
+  background:var(--card);border:var(--bw) solid var(--line);white-space:nowrap;
+  transition:transform var(--fast) var(--ease),background-color var(--fast),border-color var(--fast);
+}
+.btn:hover{background:var(--soft);border-color:var(--accent)}
+.btn:active,.tool:active,.row:active,.act:active{transform:scale(.97)}
+.btn.primary{background:var(--accent);border-color:var(--accent);color:var(--onaccent)}
+.btn.primary:hover{filter:brightness(1.08)}
+.btn.danger{color:var(--danger)}
+.btn:disabled{opacity:.45;pointer-events:none}
+
+.tool{
+  display:inline-flex;align-items:center;justify-content:center;gap:6px;
+  height:36px;min-width:36px;padding:0 9px;border-radius:var(--rs);color:var(--ink);
+  transition:transform var(--fast) var(--ease),background-color var(--fast);
+}
+.tool:hover,.tool.on{background:var(--soft);color:var(--accent)}
+
+.app{display:flex;flex-direction:column;height:100vh;height:100dvh}
+.screen{display:flex;flex-direction:column;min-height:0;flex:1}
+.titlebar{display:flex;align-items:center;gap:8px;padding:12px 18px 10px;flex-wrap:wrap;border-bottom:var(--bw) solid var(--line);background:var(--card)}
+.crumbs{display:flex;align-items:center;flex-wrap:wrap;gap:2px;font-size:18px;font-weight:700;min-width:0;margin-right:auto}
+.crumbs button{padding:3px 8px;border-radius:var(--rs);transition:background-color var(--fast)}
+.crumbs button:hover,.crumbs button.drop{background:var(--soft);color:var(--accent)}
+.crumbs .s{color:var(--muted);font-weight:400}
+
+.search{position:relative;display:flex;align-items:center}
+.search .ic{position:absolute;left:9px;color:var(--muted);pointer-events:none}
+.search input{width:180px;padding-left:34px;transition:width var(--mid) var(--ease),border-color var(--fast)}
+.search input:focus{width:240px}
+
+.bodywrap{position:relative;flex:1;display:flex;flex-direction:column;min-height:0}
+.scroll{flex:1;overflow:auto;padding:12px 18px;scroll-behavior:smooth}
+.scroll::after{content:'';display:block;height:84px}
+
+.list{display:flex;flex-direction:column;gap:6px}
+.row{
+  display:flex;align-items:center;gap:12px;padding:8px 12px;min-height:54px;
+  background:var(--card);border:var(--bw) solid var(--line);border-radius:var(--rs);
+  text-align:left;width:100%;cursor:pointer;user-select:none;
+  transition:transform var(--fast) var(--ease),background-color var(--fast),border-color var(--fast),opacity var(--fast);
+}
+.row:hover{border-color:var(--accent)}
+.row.sel{background:var(--soft);border-color:var(--accent)}
+.row.cut{opacity:.5}
+.row.drop{background:var(--soft);border-color:var(--accent);box-shadow:0 0 0 3px var(--soft)}
+.row.dragging{opacity:.4}
+.row .pic{
+  width:38px;height:38px;flex:none;border-radius:calc(var(--rs) - 2px);
+  display:grid;place-items:center;background:var(--bg);color:var(--accent);overflow:hidden;position:relative;
+}
+.row .chk{
+  position:absolute;inset:0;display:grid;place-items:center;background:var(--accent);color:var(--onaccent);
+  opacity:0;transform:scale(.6);transition:opacity var(--fast),transform var(--fast) var(--spring);
+}
+.row.sel .chk{opacity:1;transform:none}
+.row .pic:hover .chk{opacity:.55;transform:none}
+.row .txt{flex:1;min-width:0}
+.row .nm{font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .sub{color:var(--muted);font-size:12.5px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.row .chev{color:var(--muted);opacity:0;transform:translateX(-4px);transition:opacity var(--fast),transform var(--fast)}
+.row:hover .chev{opacity:1;transform:none}
+
+.list.grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(108px,1fr));gap:8px}
+.list.grid .row{flex-direction:column;justify-content:flex-start;padding:12px 8px 10px;gap:8px;min-height:0;text-align:center}
+.list.grid .row .pic{width:56px;height:56px}
+.list.grid .row .nm{font-size:12px;font-weight:500;white-space:normal;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;line-height:1.3;height:2.6em}
+.list.grid .row .sub,.list.grid .row .chev{display:none}
+.list.grid .row .txt{width:100%}
+
+.empty{display:flex;flex-direction:column;align-items:center;gap:10px;color:var(--muted);padding:60px 20px;text-align:center}
+.empty .ic{--s:48px;opacity:.5}
+.note{color:var(--muted);font-size:13px}
+
+.selbar{display:flex;align-items:center;gap:4px;background:var(--accent);color:var(--onaccent);border-radius:var(--rs);padding:3px 3px 3px 12px}
+.selbar .tool{color:var(--onaccent);height:32px}
+.selbar .tool:hover{background:rgba(255,255,255,.18);color:var(--onaccent)}
+
+dialog{padding:0;border:0;background:transparent;color:var(--ink);max-width:none;max-height:none;overflow:visible}
+dialog::backdrop{background:rgba(0,0,0,.5)}
+.sheet{position:fixed;inset:0;margin:auto;height:fit-content;width:min(460px,calc(100vw - 24px))}
+.sheet .pane{
+  background:var(--card);border:var(--bw) solid var(--line);
+  border-radius:calc(var(--r) + 2px);box-shadow:var(--shadow);
+  max-height:86vh;display:flex;flex-direction:column;
+}
+.grab{display:none}
+.sheet .head{display:flex;gap:14px;padding:16px 18px 10px;align-items:center}
+.sheet .head .big{width:56px;height:56px;flex:none;border-radius:var(--r);display:grid;place-items:center;background:var(--bg);color:var(--accent)}
+.sheet .head h3{margin:0;font-size:17px;word-break:break-word}
+.sheet .head .sub{color:var(--muted);font-size:13px;word-break:break-word}
+.sheet .body{overflow:auto;padding:4px 18px 14px}
+.cells{display:grid;grid-template-columns:repeat(auto-fill,minmax(130px,1fr));gap:6px;margin:4px 0 12px}
+.cell{background:var(--bg);border-radius:var(--rs);padding:7px 10px;min-width:0}
+.cell b{display:block;font-size:11px;color:var(--muted);font-weight:500}
+.cell span{display:block;font-size:13.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;user-select:all}
+.acts{display:flex;flex-direction:column;gap:2px}
+.act{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:var(--rs);text-align:left;width:100%;transition:background-color var(--fast)}
+.act:hover{background:var(--soft);color:var(--accent)}
+.act.danger{color:var(--danger)}
+.act.danger:hover{background:rgba(239,68,68,.14)}
+.act small{margin-left:auto;color:var(--muted);font-size:12px}
+.foot{display:flex;gap:8px;justify-content:flex-end;padding:10px 18px 16px;flex-wrap:wrap}
+.ask p{margin:4px 0 12px;color:var(--muted)}
+.ask input{width:100%}
+
+.menu{
+  position:fixed;z-index:50;min-width:190px;background:var(--card);border:var(--bw) solid var(--line);
+  border-radius:var(--r);box-shadow:var(--shadow);padding:6px;
+}
+.menu .act{padding:8px 10px}
+.menu hr{border:0;border-top:var(--bw) solid var(--line);margin:4px 2px}
+
+.toasts{
+  position:fixed;left:50%;bottom:20px;transform:translateX(-50%);
+  display:flex;flex-direction:column-reverse;gap:8px;align-items:center;z-index:60;pointer-events:none;max-width:92vw;
+}
+.toast{
+  display:flex;align-items:center;gap:10px;background:var(--ink);color:var(--bg);
+  padding:9px 15px;border-radius:var(--r);box-shadow:var(--shadow);font-size:13.5px;
+}
+.toast.ok .ic{color:var(--success)}.toast.err .ic{color:var(--danger)}
+
+.dock{position:fixed;right:18px;bottom:18px;display:flex;flex-direction:column;gap:10px;align-items:flex-end;z-index:40;pointer-events:none}
+.dock>*{pointer-events:auto}
+.ups{width:340px;max-width:calc(100vw - 36px);background:var(--card);border:var(--bw) solid var(--line);border-radius:var(--r);box-shadow:var(--shadow);overflow:hidden}
+.ups .hd{display:flex;align-items:center;gap:8px;padding:10px 12px;font-weight:600;cursor:pointer}
+.ups .hd .sp{flex:1}
+.ups .items{max-height:240px;overflow:auto;padding:0 12px 10px}
+.ups.min .items{display:none}
+.up{padding:6px 0;font-size:13px}
+.up .n{display:flex;gap:8px}
+.up .n span:first-child{flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.up .n span:last-child{color:var(--muted);white-space:nowrap}
+.prog{height:5px;background:var(--line);border-radius:3px;overflow:hidden;margin-top:4px}
+.prog>i{display:block;height:100%;width:0;background:var(--accent);transition:width .2s}
+
+.clip{
+  display:flex;align-items:center;gap:10px;padding:8px 8px 8px 14px;
+  background:var(--ink);color:var(--bg);border-radius:30px;box-shadow:var(--shadow);font-size:13.5px;
+}
+.clip .btn{border-radius:20px;padding:6px 14px}
+.clip .tool{color:var(--bg)}.clip .tool:hover{background:rgba(255,255,255,.15);color:var(--bg)}
+
+.dropzone{
+  position:absolute;inset:8px;border:3px dashed var(--accent);border-radius:var(--r);
+  background:rgba(59,130,246,.08);display:grid;place-items:center;pointer-events:none;z-index:5;
+  opacity:0;transition:opacity var(--fast);
+}
+.dropzone.on{opacity:1}
+.dropzone div{
+  background:var(--card);padding:14px 22px;border-radius:var(--r);box-shadow:var(--shadow);
+  display:flex;align-items:center;gap:10px;font-weight:600;color:var(--accent);
+}
+
+@media (max-width:760px){
+  .search input{width:130px}.search input:focus{width:170px}
+  .scroll{padding:10px}.titlebar{padding:10px}
+  .dock{right:10px;bottom:14px}
+}
+</style>
+</head>
+<body>
+<div class="app">
+  <section class="screen" id="files">
+    <div class="titlebar">
+      <div class="crumbs" id="crumbs"></div>
+      <div id="ftools" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"></div>
+    </div>
+    <div class="bodywrap">
+      <div class="scroll" id="fscroll"><div class="list" id="flist"></div></div>
+      <div class="dropzone" id="dropzone"><div><span class="ic" data-ic="upload"></span><span id="droptext"></span></div></div>
+    </div>
+  </section>
+</div>
+<div class="dock" id="dock"></div>
+<div class="toasts" id="toasts"></div>
+<input type="file" id="picker" multiple hidden>
+
+<script src="/icons.js"></script>
+<script>
+'use strict';
+
+const $ = id => document.getElementById(id);
+function h(tag, props, ...kids){
+  const e = document.createElement(tag);
+  if(props) for(const k in props){
+    const v = props[k];
+    if(v == null || v === false) continue;
+    if(k === 'class') e.className = v;
+    else if(k === 'text') e.textContent = v;
+    else if(k === 'style') e.style.cssText = v;
+    else if(k.startsWith('on')) e[k] = v;
+    else e.setAttribute(k, v === true ? '' : v);
+  }
+  for(const c of kids.flat()) if(c != null && c !== false) e.append(c.nodeType ? c : document.createTextNode(c));
+  return e;
+}
+
+const NAMES = typeof ICON_NAMES !== 'undefined' ? ICON_NAMES : [];
+const COLS = typeof ICON_COLUMNS !== 'undefined' ? ICON_COLUMNS : 16;
+function setIcon(e, name){
+  const i = NAMES.indexOf(name);
+  e.style.visibility = i < 0 ? 'hidden' : '';
+  e.style.setProperty('--c', i % COLS);
+  e.style.setProperty('--r', Math.floor(i / COLS));
+  return e;
+}
+const ic = (name, size) => setIcon(h('span', {class:'ic' + (size ? ' s' + size : '')}), name);
+document.querySelectorAll('[data-ic]').forEach(e => setIcon(e, e.dataset.ic));
+
+const store = {
+  get(k, d){ try { const v = localStorage.getItem('ls3ds.' + k); return v === null ? d : JSON.parse(v); } catch(e){ return d; } },
+  set(k, v){ try { localStorage.setItem('ls3ds.' + k, JSON.stringify(v)); } catch(e){} }
+};
+
+function fmtSize(n){
+  if(n < 1024) return n + ' B';
+  const u = ['KB','MB','GB','TB']; let i = -1;
+  do { n /= 1024; i++; } while(n >= 1024 && i < 3);
+  return n.toFixed(n < 10 ? 2 : n < 100 ? 1 : 0) + ' ' + u[i];
+}
+const pct2 = f => (Math.floor(Math.max(0, Math.min(1, f)) * 10000) / 100).toFixed(2);
+const q = o => Object.entries(o).filter(([,v]) => v != null).map(([k,v]) => k + '=' + encodeURIComponent(v)).join('&');
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+const collator = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
+const fileUrl = path => '/api/file?' + q({path});
+
+async function api(method, path, params, body){
+  let r;
+  try {
+    r = await fetch('/api/' + path + (params ? '?' + (typeof params === 'string' ? params : q(params)) : ''), {method, body});
+  } catch(e){
+    throw new Error('无法连接到 3DS 主机');
+  }
+  let j = null;
+  try { j = await r.json(); } catch(e){}
+  if(!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || r.statusText || ('HTTP ' + r.status));
+  return j;
+}
+async function run(fn){
+  try { return await fn(); }
+  catch(e){ toast('失败: ' + e.message, 'err'); }
+}
+
+function toast(text, kind){
+  const t = h('div', {class:'toast ' + (kind || '')},
+    ic(kind === 'err' ? 'alert-triangle' : kind === 'ok' ? 'check' : 'info-circle', 16),
+    h('span', {text})
+  );
+  $('toasts').append(t);
+  while($('toasts').children.length > 4) $('toasts').firstElementChild.remove();
+  setTimeout(() => t.remove(), kind === 'err' ? 5000 : 3200);
+}
+
+function sheet({head, body, foot, onclose}){
+  const pane = h('div', {class:'pane'},
+    h('div', {class:'grab'}),
+    head || null,
+    h('div', {class:'body'}, body || []),
+    foot ? h('div', {class:'foot'}, foot) : null
+  );
+  const d = h('dialog', {class:'sheet'}, pane);
+  document.body.append(d);
+  d.showModal();
+  let closed = false;
+  const close = quiet => {
+    if(closed) return;
+    closed = true;
+    d.close(); d.remove();
+    if(!quiet && onclose) onclose();
+  };
+  d.addEventListener('cancel', e => { e.preventDefault(); close(); });
+  d.addEventListener('mousedown', e => { if(e.target === d) close(); });
+  return {close, el:d};
+}
+
+function sheetHead(pic, title, sub){
+  return h('div', {class:'head'},
+    h('div', {class:'big'}, pic),
+    h('div', {style:'min-width:0'}, h('h3', {text:title}), sub ? h('div', {class:'sub', text:sub}) : null)
+  );
+}
+const cells = list => h('div', {class:'cells'}, list.filter(c => c && c[1] != null && c[1] !== '').map(([b, s]) =>
+  h('div', {class:'cell'}, h('b', {text:b}), h('span', {text:s, title:s}))
+));
+function actions(list, closeFn){
+  return h('div', {class:'acts'}, list.filter(Boolean).map(a =>
+    h('button', {class:'act' + (a[3] && a[3].danger ? ' danger' : ''), onclick:() => { closeFn && closeFn(); a[2](); }},
+      ic(a[0]), h('span', {text:a[1]}), a[3] && a[3].key ? h('small', {text:a[3].key}) : null)
+  ));
+}
+
+function ask(title, {text, value='', okLabel='确定', danger=false, input=true, select}={}){
+  return new Promise(res => {
+    const inp = input ? h('input', {type:'text', value, spellcheck:'false'}) : null;
+    let s;
+    const ok = () => { const v = inp ? inp.value.trim() : true; s.close(true); res(inp && !v ? null : v); };
+    const okb = h('button', {type:'button', class:'btn ' + (danger ? 'danger' : 'primary'), onclick:ok}, danger ? ic('trash', 16) : null, okLabel);
+    s = sheet({
+      head:h('div', {class:'head'}, h('h3', {text:title})),
+      body:h('div', {class:'ask'}, text ? h('p', {text}) : null, inp),
+      foot:[h('button', {type:'button', class:'btn', onclick:() => s.close(), text:'取消'}), okb],
+      onclose:() => res(null)
+    });
+    if(inp){
+      inp.onkeydown = e => { if(e.key === 'Enter') ok(); };
+      setTimeout(() => { inp.focus(); const dot = select ? value.lastIndexOf('.') : -1; inp.setSelectionRange(0, dot > 0 ? dot : value.length); }, 40);
+    } else setTimeout(() => okb.focus(), 40);
+  });
+}
+const confirmAsk = (text, danger, okLabel) => ask(okLabel || '确定', {text, input:false, danger, okLabel});
+
+let openMenu = null;
+function menu(x, y, items){
+  closeMenu();
+  const m = h('div', {class:'menu'}, items.filter(Boolean).map(a => a === '-' ? h('hr') :
+    h('button', {class:'act' + (a[3] && a[3].danger ? ' danger' : ''), onclick:() => { closeMenu(); a[2](); }},
+      ic(a[0]), h('span', {text:a[1]}), a[3] && a[3].key ? h('small', {text:a[3].key}) : null)
+  ));
+  document.body.append(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(x, innerWidth - r.width - 8)) + 'px';
+  m.style.top = Math.max(8, Math.min(y, innerHeight - r.height - 8)) + 'px';
+  openMenu = m;
+}
+function closeMenu(){ if(openMenu){ openMenu.remove(); openMenu = null; } }
+addEventListener('mousedown', e => { if(openMenu && !openMenu.contains(e.target)) closeMenu(); }, true);
+addEventListener('keydown', e => { if(e.key === 'Escape') closeMenu(); });
+addEventListener('blur', closeMenu);
+const menuAt = (btn, items) => { const r = btn.getBoundingClientRect(); menu(r.left, r.bottom + 6, items); };
+const tool = (icon, title, fn, cls) => h('button', {type:'button', class:'tool' + (cls ? ' ' + cls : ''), title, 'aria-label':title, onclick:fn}, ic(icon));
+function searchBox(value, oninput){
+  const i = h('input', {type:'search', placeholder:'搜索当前目录', value});
+  i.oninput = () => oninput(i.value.trim().toLowerCase());
+  return h('label', {class:'search'}, ic('search', 16), i);
+}
+
+// ---- 文件管理 ----
+const FV = {sort:store.get('f.sort', 'name'), view:store.get('f.view', 'list'), text:''};
+let cwd = '/', entries = [], sel = new Set(), anchor = null, clip = null, fileRows = new Map();
+
+const EXT = {
+  text:'txt md log nfo rtf srt', code:'c h cpp hpp py lua sh js css html htm xml json ini cfg conf yml yaml',
+  image:'png jpg jpeg bmp gif webp', audio:'mp3 wav flac ogg m4a aac', video:'mp4 avi mkv mov webm',
+  archive:'zip 7z rar gz tar bz2 xz', program:'3dsx elf', rom:'nds dsi gba gb gbc nes sfc smc 3ds cci',
+  save:'sav srm dsv', cia:'cia', ticket:'tik'
+};
+const TYPE_NAME = {
+  folder:'文件夹', text:'文本', code:'代码/配置', image:'图片', audio:'音频', video:'视频',
+  archive:'压缩包', program:'程序', rom:'游戏 ROM', save:'存档', cia:'CIA 安装包', ticket:'Ticket', file:'文件'
+};
+const TYPE_ICON = {
+  text:'file-text', code:'file-code', image:'photo', audio:'music', video:'movie',
+  archive:'file-zip', program:'apps', rom:'device-gamepad-2', save:'device-floppy', cia:'package', ticket:'ticket', file:'file'
+};
+const FOLDER_ICON = [
+  [/^3ds$/,'apps'],[/^(nsa|fbi)$/,'3ds'],[/^cias$/,'package'],
+  [/^(roms|_nds|_gba|retroarch)$/,'device-gamepad-2'],[/^(dcim|photos)$/,'photo'],
+  [/^(music|sounds?)$/,'music'],[/^(luma|boot9strap|gm9)$/,'bolt'],[/^(saves|checkpoint|jksv)$/,'device-floppy']
+];
+
+function typeOf(f){
+  if(f.dir) return 'folder';
+  const x = (f.name.split('.').pop() || '').toLowerCase();
+  if(!f.name.includes('.')) return 'file';
+  for(const k in EXT) if((' ' + EXT[k] + ' ').includes(' ' + x + ' ')) return k;
+  return 'file';
+}
+const iconOf = f => f.dir ? ((FOLDER_ICON.find(([re]) => re.test(f.name.toLowerCase())) || [0, 'folder'])[1]) : (TYPE_ICON[typeOf(f)] || 'file');
+const join = (dir, name) => dir + name;
+const parentOf = p => { const s = p.replace(/\/$/, '').split('/'); s.pop(); return s.join('/') + '/'; };
+const selected = () => entries.filter(f => sel.has(f.name));
+
+function folderMenu(){
+  return [
+    ['folder-plus', '新建文件夹', newFolder],
+    ['file', '上传文件', () => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))],
+    ['folder-up', '上传文件夹', pickFolder],
+    clip && ['clipboard', '粘贴', paste, {key:'Ctrl+V'}],
+    '-',
+    ['square-check', '全选', selectAll, {key:'Ctrl+A'}]
+  ];
+}
+
+function entryActions(f){
+  const path = join(cwd, f.name);
+  const isCia = !f.dir && /\.cia$/i.test(f.name);
+  return [
+    f.dir && ['folder', '打开', () => openEntry(f)],
+    !f.dir && ['download', '下载', () => download(f)],
+    ['scissors', '剪切', () => toClip([path]), {key:'Ctrl+X'}],
+    ['pencil', '重命名', () => renameEntry(f), {key:'F2'}],
+    ['trash', '删除', () => deleteMany([f]), {danger:true, key:'Del'}]
+  ];
+}
+
+function manyMenu(){
+  return [
+    ['download', '下载', () => downloadMany(selected().filter(f => !f.dir))],
+    ['scissors', '剪切', () => toClip(), {key:'Ctrl+X'}],
+    '-',
+    ['trash', '删除', () => deleteMany(selected()), {danger:true, key:'Del'}]
+  ];
+}
+
+function drawTools(){
+  const t = $('ftools'); t.textContent = '';
+  if(sel.size){
+    t.append(h('div', {class:'selbar'},
+      h('span', {text:'已选 ' + sel.size + ' 项', style:'margin-right:6px;font-weight:600'}),
+      tool('download', '下载', () => downloadMany(selected().filter(f => !f.dir))),
+      tool('scissors', '剪切', () => toClip()),
+      tool('trash', '删除', () => deleteMany(selected())),
+      tool('x', '取消选择', () => { sel.clear(); drawSel(); })
+    ));
+    return;
+  }
+  const items = [
+    searchBox(FV.text, v => { FV.text = v; drawFiles(); }),
+    tool('refresh', '刷新', () => go(cwd)),
+    tool('folder-plus', '新建文件夹', newFolder),
+    tool('square-check', '全选', selectAll),
+    clip && tool('clipboard', '粘贴', paste),
+    tool('arrows-sort', '排序', e => menuAt(e.currentTarget, [['name','名称','list'],['size','大小','database']].map(([v, l, i]) =>
+      [FV.sort === v ? 'check' : i, l, () => { FV.sort = v; store.set('f.sort', v); drawFiles(); }]
+    ))),
+    tool(FV.view === 'grid' ? 'list' : 'layout-grid', '切换视图', () => {
+      FV.view = FV.view === 'grid' ? 'list' : 'grid';
+      store.set('f.view', FV.view);
+      $('flist').classList.toggle('grid', FV.view === 'grid');
+      drawTools();
+    }),
+    h('button', {type:'button', class:'btn', onclick:pickFolder}, ic('folder-up', 16), '传文件夹'),
+    h('button', {type:'button', class:'btn primary', onclick:() => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))}, ic('upload', 16), '上传')
+  ].filter(Boolean);
+  t.append(...items);
+}
+
+function drawCrumbs(){
+  const c = $('crumbs'); c.textContent = '';
+  const parts = cwd.split('/').filter(Boolean); let path = '/';
+  const seg = (label, to) => {
+    const b = h('button', {type:'button', text:label, onclick:() => { if(to !== cwd) location.hash = '#files' + to; }});
+    dropTarget(b, to);
+    return b;
+  };
+  c.append(seg('SD', '/'));
+  parts.forEach(p => { path += p + '/'; c.append(h('span', {class:'s', text:'›'}), seg(p, path)); });
+}
+
+async function go(path){
+  try {
+    const j = await api('GET', 'list', {path: path === '/' ? '/' : path.slice(0, -1)});
+    const changed = path !== cwd;
+    cwd = path;
+    store.set('f.dir', path);
+    entries = j.files || [];
+    if(changed){ sel.clear(); FV.text = ''; }
+    drawCrumbs(); drawTools(); drawFiles();
+    if(changed) $('fscroll').scrollTop = 0;
+  } catch(e){
+    toast('读取目录失败: ' + e.message, 'err');
+    if(path !== '/' && !entries.length) location.hash = '#files/';
+  }
+}
+
+function sortedEntries(){
+  const by = FV.sort === 'size' ? (a, b) => b.size - a.size : (a, b) => collator.compare(a.name, b.name);
+  return entries
+    .filter(f => !FV.text || f.name.toLowerCase().includes(FV.text))
+    .sort((a, b) => (b.dir - a.dir) || by(a, b) || collator.compare(a.name, b.name));
+}
+
+function drawFiles(){
+  const list = $('flist'); list.textContent = ''; fileRows.clear();
+  list.className = 'list' + (FV.view === 'grid' ? ' grid' : '');
+  const files = sortedEntries();
+  files.forEach(f => { const r = fileRow(f); list.append(r); fileRows.set(f.name, r); });
+  if(!files.length){
+    list.append(h('div', {class:'empty'},
+      ic(FV.text ? 'search' : 'folder', 48),
+      h('div', {text:FV.text ? '没有匹配项' : '当前文件夹为空'}),
+      !FV.text ? h('div', {class:'note', text:'拖拽文件或文件夹到此处上传，或点击右上角“上传”。'}) : null
+    ));
+  }
+  drawSel();
+}
+
+function fileRow(f){
+  const type = typeOf(f), path = join(cwd, f.name);
+  const pic = h('div', {class:'pic'}, ic(iconOf(f), 24), h('div', {class:'chk'}, ic('check', 16)));
+  const sub = f.dir ? '文件夹' : [TYPE_NAME[type] || '文件', fmtSize(f.size)].join(' · ');
+  const r = h('div', {class:'row', tabindex:0, draggable:'true', title:f.name},
+    pic,
+    h('div', {class:'txt'}, h('div', {class:'nm', text:f.name}), h('div', {class:'sub', text:sub})),
+    ic('chevron-right', 16)
+  );
+  r.lastChild.classList.add('chev');
+  pic.onclick = e => { e.stopPropagation(); toggleSel(f.name, e.shiftKey); };
+  r.onclick = e => {
+    if(e.shiftKey && anchor != null){ rangeSel(f.name); return; }
+    if(e.ctrlKey || e.metaKey || sel.size){ toggleSel(f.name); return; }
+    openEntry(f);
+  };
+  r.onkeydown = e => { if(e.key === 'Enter') openEntry(f); };
+  r.oncontextmenu = e => {
+    e.preventDefault();
+    if(!sel.has(f.name)){ sel.clear(); drawSel(); }
+    menu(e.clientX, e.clientY, sel.size > 1 ? manyMenu() : entryActions(f));
+  };
+  r.ondragstart = e => {
+    const names = sel.has(f.name) ? [...sel] : [f.name];
+    e.dataTransfer.setData('text/x-ls3ds', JSON.stringify(names.map(n => join(cwd, n))));
+    e.dataTransfer.effectAllowed = 'move';
+    names.forEach(n => fileRows.get(n) && fileRows.get(n).classList.add('dragging'));
+  };
+  r.ondragend = () => document.querySelectorAll('.row.dragging').forEach(x => x.classList.remove('dragging'));
+  if(f.dir) dropTarget(r, path + '/');
+  if(clip && clip.paths.includes(path)) r.classList.add('cut');
+  return r;
+}
+
+function toggleSel(name, range){
+  if(range && anchor != null){ rangeSel(name); return; }
+  sel.has(name) ? sel.delete(name) : sel.add(name);
+  anchor = name; drawSel();
+}
+function rangeSel(name){
+  const names = sortedEntries().map(f => f.name);
+  let a = names.indexOf(anchor), b = names.indexOf(name);
+  if(a > b) [a, b] = [b, a];
+  for(let i = a; i <= b; i++) sel.add(names[i]);
+  drawSel();
+}
+function selectAll(){ sortedEntries().forEach(f => sel.add(f.name)); drawSel(); }
+function drawSel(){
+  fileRows.forEach((r, n) => r.classList.toggle('sel', sel.has(n)));
+  drawTools();
+}
+function openEntry(f){
+  if(f.dir) location.hash = '#files' + join(cwd, f.name) + '/';
+  else fileSheet(f);
+}
+function fileSheet(f){
+  const t = typeOf(f), path = join(cwd, f.name);
+  let s;
+  s = sheet({
+    head:sheetHead(ic(iconOf(f), 32), f.name, TYPE_NAME[t] || '文件'),
+    body:[
+      cells([['大小', fmtSize(f.size)], ['类型', TYPE_NAME[t] || '文件'], ['路径', path]]),
+      actions(entryActions(f), () => s.close())
+    ]
+  });
+}
+
+function download(f){
+  const a = h('a', {href:fileUrl(join(cwd, f.name)), download:f.name});
+  document.body.append(a); a.click(); a.remove();
+}
+async function downloadMany(files){
+  for(const f of files){ download(f); await sleep(350); }
+}
+async function newFolder(){
+  const n = await ask('新建文件夹', {text:'输入新文件夹名称'});
+  if(!n) return;
+  run(async () => { await api('POST', 'mkdir', {path:cwd + n}); await go(cwd); });
+}
+async function renameEntry(f){
+  const to = await ask('重命名', {text:'输入新名称', value:f.name, select:!f.dir});
+  if(!to || to === f.name) return;
+  run(async () => { await api('POST', 'rename', {path:join(cwd, f.name), to:cwd + to}); toast('已重命名', 'ok'); go(cwd); });
+}
+async function deleteMany(files){
+  if(!files.length) return;
+  const msg = files.length === 1 ? ('确定删除 "' + files[0].name + '"？此操作无法撤销。') : ('确定删除选中的 ' + files.length + ' 项？此操作无法撤销。');
+  if(!await confirmAsk(msg, true, '删除')) return;
+  run(async () => {
+    for(const f of files) await api('DELETE', 'file', {path:join(cwd, f.name)});
+    sel.clear(); toast('已删除', 'ok'); go(cwd);
+  });
+}
+async function installCia(f){
+  if(!await confirmAsk('确定安装 "' + f.name + '" 到 3DS 主机？', false, '安装 CIA')) return;
+  run(async () => {
+    toast('正在安装: ' + f.name);
+    await api('POST', 'install', {path:join(cwd, f.name)});
+    toast('已安装: ' + f.name, 'ok');
+  });
+}
+
+function toClip(paths){
+  paths = paths || selected().map(f => join(cwd, f.name));
+  if(!paths.length) return;
+  clip = {paths}; sel.clear(); drawSel(); drawClip();
+  fileRows.forEach((r, n) => r.classList.toggle('cut', paths.includes(join(cwd, n))));
+}
+function drawClip(){
+  const old = $('clipbar'); if(old) old.remove();
+  if(!clip) return;
+  $('dock').append(h('div', {class:'clip', id:'clipbar'},
+    ic('scissors', 16),
+    h('span', {text:'待移动 ' + clip.paths.length + ' 项'}),
+    h('button', {type:'button', class:'btn primary', onclick:paste}, '粘贴到此处'),
+    tool('x', '取消', () => { clip = null; drawClip(); fileRows.forEach(r => r.classList.remove('cut')); })
+  ));
+}
+async function paste(){
+  if(!clip) return;
+  const c = clip; clip = null; drawClip();
+  await movePaths(c.paths, cwd);
+}
+async function movePaths(paths, dir){
+  paths = paths.filter(p => parentOf(p) !== dir && !dir.startsWith(p.replace(/\/$/, '') + '/'));
+  if(!paths.length) return;
+  let ok = 0;
+  for(const p of paths){
+    const name = p.replace(/\/$/, '').split('/').pop();
+    try { await api('POST', 'rename', {path:p.replace(/\/$/, ''), to:dir + name}); ok++; }
+    catch(e){ toast('移动失败: ' + e.message, 'err'); }
+  }
+  if(ok) toast('已移动 ' + ok + ' 项', 'ok');
+  go(cwd);
+}
+
+// ---- 拖拽与上传 ----
+let dragDepth = 0;
+function dropTarget(el, dir){
+  el.addEventListener('dragover', e => {
+    const types = e.dataTransfer.types;
+    if(!types.includes('text/x-ls3ds') && !types.includes('Files')) return;
+    e.preventDefault(); e.stopPropagation();
+    e.dataTransfer.dropEffect = types.includes('text/x-ls3ds') ? 'move' : 'copy';
+    el.classList.add('drop');
+    if(types.includes('Files')) $('droptext').textContent = '松开上传到 ' + (dir === '/' ? 'SD 根目录' : dir.replace(/\/$/, '').split('/').pop());
+  });
+  el.addEventListener('dragleave', () => el.classList.remove('drop'));
+  el.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); el.classList.remove('drop'); hideZone(); handleDrop(e, dir); });
+}
+function hideZone(){ dragDepth = 0; $('dropzone').classList.remove('on'); }
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); hideZone(); });
+
+const fscroll = $('fscroll');
+fscroll.oncontextmenu = e => { if(e.target.closest('.row')) return; e.preventDefault(); menu(e.clientX, e.clientY, folderMenu()); };
+fscroll.onclick = e => { if(!e.target.closest('.row') && sel.size){ sel.clear(); drawSel(); } };
+fscroll.addEventListener('dragenter', e => {
+  if(e.dataTransfer.types.includes('Files') && !e.dataTransfer.types.includes('text/x-ls3ds')){
+    dragDepth++; $('dropzone').classList.add('on');
+    $('droptext').textContent = '松开上传到 ' + (cwd === '/' ? 'SD 根目录' : cwd.replace(/\/$/, '').split('/').pop());
+  }
+});
+fscroll.addEventListener('dragleave', () => { if(--dragDepth <= 0) hideZone(); });
+fscroll.addEventListener('dragover', e => { if(e.dataTransfer.types.includes('Files')){ e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; } });
+fscroll.addEventListener('drop', e => { e.preventDefault(); hideZone(); handleDrop(e, cwd); });
+
+function handleDrop(e, dir){
+  const dt = e.dataTransfer, inner = dt.getData('text/x-ls3ds');
+  if(inner){ movePaths(JSON.parse(inner), dir); return; }
+  const roots = [...dt.items].map(i => i.webkitGetAsEntry && i.webkitGetAsEntry()).filter(Boolean);
+  if(roots.length) walkEntries(roots, dir).then(enqueue);
+  else if(dt.files.length) enqueue([...dt.files].map(f => ({file:f, path:dir + f.name})));
+}
+async function walkEntries(roots, dir){
+  const out = [];
+  async function walk(entry, base){
+    if(entry.isFile){
+      const f = await new Promise((res, rej) => entry.file(res, rej));
+      out.push({file:f, path:base + f.name});
+      return;
+    }
+    out.push({mkdir:base + entry.name});
+    const reader = entry.createReader(); let batch;
+    do {
+      batch = await new Promise((res, rej) => reader.readEntries(res, rej));
+      for(const c of batch) await walk(c, base + entry.name + '/');
+    } while(batch.length);
+  }
+  for(const r of roots) await walk(r, dir);
+  return out;
+}
+
+function pick(accept, multiple, then){
+  const p = $('picker'); p.accept = accept || ''; p.multiple = multiple; p.webkitdirectory = false;
+  p.onchange = () => { then(p.files); p.value = ''; }; p.click();
+}
+function pickFolder(){
+  const p = $('picker'); p.accept = ''; p.multiple = true; p.webkitdirectory = true;
+  p.onchange = () => {
+    const jobs = [], made = new Set();
+    for(const f of p.files){
+      const parts = f.webkitRelativePath.split('/');
+      for(let i = 1; i < parts.length; i++){
+        const d = cwd + parts.slice(0, i).join('/');
+        if(!made.has(d)){ made.add(d); jobs.push({mkdir:d}); }
+      }
+      jobs.push({file:f, path:cwd + f.webkitRelativePath});
+    }
+    enqueue(jobs); p.value = '';
+  };
+  p.click();
+}
+
+const upq = []; let upBusy = false, upPanel = null, curPutXhr = null, curUpJob = null;
+function cancelActiveUpload(){
+  if(curUpJob) curUpJob.cancelled = true;
+  if(curPutXhr){ try { curPutXhr.abort(); } catch(e){} }
+  while(upq.length){ const j = upq.shift(); j.cancelled = true; if(j.el) j.el.remove(); }
+  if(upPanel){ upPanel.remove(); upPanel = null; }
+}
+function ensureUpPanel(){
+  if(upPanel) return;
+  const cbtn = h('button', {type:'button', class:'btn', style:'padding:3px 9px;font-size:12px', onclick:e => { e.stopPropagation(); cancelActiveUpload(); }}, '取消');
+  const hd = h('div', {class:'hd', onclick:() => upPanel.classList.toggle('min')},
+    ic('upload', 16), h('span', {id:'uphd', text:'上传'}), cbtn, h('span', {class:'sp'}), ic('chevron-down', 16)
+  );
+  upPanel = h('div', {class:'ups'}, hd, h('div', {class:'items'}));
+  $('dock').prepend(upPanel);
+}
+function upItem(name, size){
+  ensureUpPanel();
+  const fill = h('i'), el = h('div', {class:'up'},
+    h('div', {class:'n'}, h('span', {text:name}), h('span', {text:'排队中'})),
+    h('div', {class:'prog'}, fill)
+  );
+  el._fill = fill; el._st = el.firstChild.lastChild; el._size = size;
+  upPanel.lastChild.append(el);
+  return el;
+}
+
+function askCiaPrompt(ciaJobs){
+  const multi = ciaJobs.length > 1;
+  const sub = multi ? ('共 ' + ciaJobs.length + ' 个 CIA 文件') : ciaJobs[0].file.name;
+  const desc = multi
+    ? '是否全部安装到 3DS 主机？选择“放到当前目录”将全部复制到当前目录且不安装。'
+    : '是否安装到 3DS 主机？选择“放到当前目录”将直接复制到当前目录且不安装。';
+  return new Promise(res => {
+    let s;
+    const done = v => { s.close(true); res(v); };
+    s = sheet({
+      head:sheetHead(ic('package', 32), multi ? '检测到多个 CIA 文件' : '检测到 CIA 文件', sub),
+      body:h('p', {class:'note', style:'margin:4px 0 0', text:desc}),
+      foot:[
+        h('button', {type:'button', class:'btn', onclick:() => done('cancel')}, '取消'),
+        h('button', {type:'button', class:'btn', onclick:() => done('save')}, '放到当前目录'),
+        h('button', {type:'button', class:'btn primary', onclick:() => done('install')}, ic('package', 16), multi ? '全部安装' : '安装')
+      ],
+      onclose:() => res('cancel')
+    });
+  });
+}
+
+async function enqueue(jobs){
+  const list = [...jobs];
+  const hasFolder = list.some(j => j.mkdir || (j.file && j.file.webkitRelativePath));
+  const ciaJobs = hasFolder ? [] : list.filter(j => j.file && /\.cia$/i.test(j.file.name));
+  let ciaAction = 'save';
+  if(ciaJobs.length > 0){
+    ciaAction = await askCiaPrompt(ciaJobs);
+    if(ciaAction === 'cancel') return;
+  }
+  const finalList = [];
+  for(const j of list){
+    if(j.file && /\.cia$/i.test(j.file.name)){
+      if(!hasFolder && ciaAction === 'install'){
+        j.installAfter = true;
+        j.path = '/nsa/web-install/' + j.file.name;
+      } else {
+        j.installAfter = false;
+        if(!j.path) j.path = cwd + j.file.name;
+      }
+    } else if(j.file && !j.path){
+      j.path = cwd + j.file.name;
+    }
+    finalList.push(j);
+  }
+  for(const j of finalList){
+    j.el = j.file ? upItem(j.file.name, fmtSize(j.file.size)) : null;
+    upq.push(j);
+  }
+  if(finalList.length) pumpUploads();
+}
+
+function put(path, file, onprogress, job){
+  return new Promise(resolve => {
+    const x = new XMLHttpRequest();
+    curPutXhr = x;
+    const instFlag = (job && job.installAfter) ? '1' : '0';
+    x.open('PUT', '/api/file?' + q({path, install:instFlag}));
+    x.upload.onprogress = e => {
+      if((!job || !job.cancelled) && e.lengthComputable) onprogress(e.loaded / e.total, e.loaded);
+    };
+    x.onloadend = () => {
+      if(curPutXhr === x) curPutXhr = null;
+      const aborted = !!(job && job.cancelled);
+      resolve({ok: !aborted && x.status === 200, err: x.responseText || ('HTTP ' + x.status)});
+    };
+    x.send(file);
+  });
+}
+
+async function uploadOne(file, path, el, job){
+  job = job || {};
+  el = el || upItem(file.name, fmtSize(file.size));
+  const t0 = performance.now();
+  if(job.cancelled) return false;
+  curUpJob = job;
+  const res = await put(path, file, (f, n) => {
+    el._fill.style.width = (100 * f) + '%';
+    const spd = n / Math.max(.001, (performance.now() - t0) / 1000);
+    el._st.textContent = pct2(f) + '% · ' + fmtSize(spd) + '/s';
+  }, job);
+  curUpJob = null;
+  if(job.cancelled) return false;
+  el._st.textContent = res.ok ? el._size : ('✕ ' + res.err);
+  el._fill.style.width = '100%';
+  if(!res.ok) el._fill.style.background = 'var(--danger)';
+  setTimeout(() => {
+    el.style.transition = 'opacity .35s'; el.style.opacity = 0;
+    setTimeout(() => {
+      el.remove();
+      if(upPanel && !upPanel.lastChild.children.length){ upPanel.remove(); upPanel = null; }
+    }, 350);
+  }, res.ok ? 2200 : 6000);
+  return res.ok;
+}
+
+let audioCtx = null;
+function playTone(ok){
+  try {
+    const AC = window.AudioContext || window.webkitAudioContext;
+    if(!AC) return;
+    if(!audioCtx) audioCtx = new AC();
+    if(audioCtx.state === 'suspended') audioCtx.resume();
+    const t = audioCtx.currentTime;
+    const beep = (f, s, d, v) => {
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = 'sine'; o.frequency.setValueAtTime(f, s);
+      g.gain.setValueAtTime(0.001, s);
+      g.gain.exponentialRampToValueAtTime(v, s + 0.015);
+      g.gain.exponentialRampToValueAtTime(0.001, s + d);
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(s); o.stop(s + d + 0.02);
+    };
+    if(ok){ beep(880, t, 0.11, 0.18); beep(1318.5, t + 0.10, 0.18, 0.18); }
+    else { beep(330, t, 0.24, 0.20); }
+  } catch(e){}
+}
+async function pumpUploads(){
+  if(upBusy) return;
+  upBusy = true;
+  let any = false, failed = 0;
+  while(upq.length){
+    const j = upq.shift();
+    if(j.cancelled) continue;
+    $('uphd') && ($('uphd').textContent = (j.installAfter ? '安装中 · ' : '上传中 · ') + (upq.length + 1));
+    if(j.mkdir){ try { await api('POST', 'mkdir', {path:j.mkdir}); } catch(e){} continue; }
+    const upOk = await uploadOne(j.file, j.path, j.el, j);
+    if(upOk){
+      any = true;
+      if(j.installAfter) toast('已安装: ' + j.file.name, 'ok');
+    } else if(!j.cancelled){
+      failed++;
+    }
+  }
+  upBusy = false;
+  $('uphd') && ($('uphd').textContent = '上传');
+  if(failed){ toast('有 ' + failed + ' 个文件传输失败', 'err'); playTone(false); }
+  else if(any){ toast('传输完成', 'ok'); playTone(true); }
+  go(cwd);
+}
+
+// ---- 快捷键 ----
+addEventListener('keydown', e => {
+  if(document.querySelector('dialog') || /INPUT|TEXTAREA/.test((document.activeElement || {}).tagName || '')) return;
+  const mod = e.ctrlKey || e.metaKey;
+  if(mod && e.key === 'a'){ e.preventDefault(); selectAll(); }
+  else if(mod && e.key === 'x' && sel.size){ toClip(); }
+  else if(mod && e.key === 'v' && clip){ paste(); }
+  else if(e.key === 'Delete' && sel.size){ deleteMany(selected()); }
+  else if(e.key === 'F2' && sel.size === 1){ renameEntry(selected()[0]); }
+  else if(e.key === 'Escape' && sel.size){ sel.clear(); drawSel(); }
+  else if((e.key === 'Backspace' || (e.altKey && e.key === 'ArrowUp')) && cwd !== '/'){
+    e.preventDefault(); location.hash = '#files' + parentOf(cwd);
+  }
+});
+
+function route(){
+  const raw = decodeURIComponent(location.hash.slice(1));
+  let p = raw.startsWith('files') ? raw.slice(5) : store.get('f.dir', '/');
+  if(!p || !p.startsWith('/')) p = '/';
+  if(!p.endsWith('/')) p += '/';
+  go(p);
+}
+addEventListener('hashchange', route);
+drawCrumbs(); drawTools(); route();
+</script>
+</body>
+</html>

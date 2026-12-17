@@ -1,0 +1,185 @@
+#include "font12.h"
+#include "sound.h"
+#include "localsend_srv.h"
+#include "bridge_srv.h"
+#include "cia_browser.h"
+#include "web_srv.h"
+#include <3ds.h>
+#include <arpa/inet.h>
+#include <malloc.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#define CURRENT_KPROCESS (*(void**)0xFFFF9004)
+#define PID_OFF_OLD 0xB4
+#define PID_OFF_NEW 0xBC
+
+static bool s_bdRan = false, s_isN3ds = false;
+static u32 s_oldPid = 0;
+
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wreturn-type"
+static __attribute__((naked)) Result svcGlobalBackdoor(s32 (*cb)(void)) { asm volatile("svc 0x30\nbx lr"); }
+#pragma GCC diagnostic pop
+
+static s32 pid_patch(void) { u32* p = (u32*)(CURRENT_KPROCESS + (s_isN3ds ? PID_OFF_NEW : PID_OFF_OLD)); s_oldPid = *p; *p = 0; s_bdRan = true; return 0; }
+static s32 pid_restore(void) { u32* p = (u32*)(CURRENT_KPROCESS + (s_isN3ds ? PID_OFF_NEW : PID_OFF_OLD)); *p = s_oldPid; s_bdRan = true; return 0; }
+
+static bool patch_am_pid(void) {
+    s_bdRan = false; APT_CheckNew3DS(&s_isN3ds);
+    svcGlobalBackdoor(pid_patch); srvExit(); srvInit(); svcGlobalBackdoor(pid_restore);
+    return s_bdRan;
+}
+
+static void* s_socBuf = NULL;
+
+static Result init_services(void) {
+    APT_CheckNew3DS(&s_isN3ds);
+    u32 socSz = s_isN3ds ? 0x200000 : 0x100000;
+    s_socBuf = memalign(0x1000, socSz);
+    if(!s_socBuf) return -1;
+
+    Handle tmp = 0;
+    Result res = srvGetServiceHandle(&tmp, "am:net");
+    if(R_FAILED(res) && (!patch_am_pid() || R_FAILED(res = srvGetServiceHandle(&tmp, "am:net")))) {
+        free(s_socBuf); s_socBuf = NULL; return res;
+    }
+    svcCloseHandle(tmp);
+
+    if(R_FAILED(res = amInit()) || R_FAILED(res = cfguInit()) || R_FAILED(res = acInit()) || R_FAILED(res = mcuHwcInit()) || R_FAILED(res = socInit(s_socBuf, socSz))) {
+        return res;
+    }
+    return 0;
+}
+
+static void refresh_local_ip(char* ipStr, size_t sz) {
+    u32 wip = gethostid();
+    if(wip == 0 || wip == htonl(INADDR_LOOPBACK)) {
+        u32 t = 0;
+        if(R_SUCCEEDED(ACU_GetWifiStatus(&t)) && t) wip = t;
+    }
+    if(wip != 0 && wip != htonl(INADDR_LOOPBACK)) {
+        struct in_addr ia = { .s_addr = wip };
+        snprintf(ipStr, sz, "%s", inet_ntoa(ia));
+    }
+}
+
+static void load_default_dir(char* out, size_t sz) {
+    snprintf(out, sz, "sdmc:/LocalSend");
+    FILE* fp = fopen("sdmc:/3ds/localsend3ds_dir.txt", "r");
+    if(fp) {
+        char buf[256] = {0};
+        if(fgets(buf, sizeof(buf), fp)) {
+            char* nl = strpbrk(buf, "\r\n"); if(nl) *nl = '\0';
+            if(buf[0]) snprintf(out, sz, "%s", buf);
+        }
+        fclose(fp);
+    }
+}
+static void draw_top_dashboard(const char* ipStr, Result srvRes, int sel) {
+    FS_ArchiveResource ri = {0}; double totG = 0, freeG = 0, usedG = 0; float ratio = 0.0f;
+    if(R_SUCCEEDED(FSUSER_GetArchiveResource(&ri, SYSTEM_MEDIATYPE_SD)) && ri.totalClusters > 0) {
+        totG = ((double)ri.totalClusters * ri.clusterSize) / 1073741824.0;
+        freeG = ((double)ri.freeClusters * ri.clusterSize) / 1073741824.0;
+        usedG = totG - freeG; ratio = (float)(usedG / totG);
+    }
+    char defDir[128]; load_default_dir(defDir, sizeof(defDir));
+    bool online = (strcmp(ipStr, "0.0.0.0") != 0);
+    fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
+    fb_fill_rect(GFX_TOP, 0, 0, 400, 26, RGB8(36, 78, 130));
+    font12_draw_text(GFX_TOP, 12, 7, 200, RGB8(255, 255, 255), "LocalSend 3DS Lite");
+    fb_draw_topbar_status();
+    fb_fill_rect(GFX_TOP, 12, 36, 376, 54, RGB8(24, 30, 42));
+    fb_draw_rect_outline(GFX_TOP, 12, 36, 376, 54, RGB8(45, 55, 75));
+    char l1[128], l2[128];
+    snprintf(l1, sizeof(l1), "Wi-Fi: %s   IP: %s", online ? "已连接" : "未连接", ipStr);
+    snprintf(l2, sizeof(l2), "机型: %s%s", s_isN3ds ? "New 3DS (804MHz)" : "Old 3DS", R_FAILED(srvRes) ? "   [CIA权限受限]" : "");
+    font12_draw_text(GFX_TOP, 22, 45, 356, online ? RGB8(110, 231, 183) : RGB8(251, 191, 36), l1);
+    font12_draw_text(GFX_TOP, 22, 66, 356, RGB8(210, 220, 235), l2);
+    fb_fill_rect(GFX_TOP, 12, 100, 376, 56, RGB8(24, 30, 42));
+    fb_draw_rect_outline(GFX_TOP, 12, 100, 376, 56, RGB8(45, 55, 75));
+    snprintf(l1, sizeof(l1), "SD 卡: %.1f / %.1f GiB (剩余 %.1f GiB)", usedG, totG, freeG);
+    font12_draw_text(GFX_TOP, 22, 109, 356, RGB8(225, 232, 242), l1);
+    fb_draw_progress(GFX_TOP, 22, 132, 356, 12, ratio, ratio > 0.9f ? RGB8(239, 68, 68) : RGB8(59, 130, 246), RGB8(34, 40, 52), RGB8(70, 82, 105));
+    fb_fill_rect(GFX_TOP, 12, 166, 376, 58, RGB8(24, 30, 42));
+    fb_draw_rect_outline(GFX_TOP, 12, 166, 376, 58, RGB8(45, 55, 75));
+    snprintf(l1, sizeof(l1), "默认目录: %.42s", defDir);
+    font12_draw_text(GFX_TOP, 22, 175, 356, RGB8(147, 197, 253), l1);
+    font12_draw_text(GFX_TOP, 22, 197, 356, RGB8(200, 210, 225), sel == 0 ? "LocalSend :53317  -  局域网直传文件与安装 CIA" : (sel == 1 ? "Web :8080  -  浏览器传包与管理 SD 卡" : (sel == 2 ? "本地安装  -  浏览 SD 卡并安装或管理文件" : "CIA Bridge  -  接收电脑端推送并安装 CIA")));
+}
+int main(int argc, char* argv[]) {
+    (void)argc; (void)argv;
+    gfxInitDefault();
+    gfxSetDoubleBuffering(GFX_TOP, true);
+    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    romfsInit();
+    font12_init("romfs:/font12.bin");
+    sound_init();
+
+    Result srvRes = init_services();
+    osSetSpeedupEnable(true);
+    APT_SetAppCpuTimeLimit(30);
+    AM_InitializeExternalTitleDatabase(false);
+
+    char ipStr[32] = "0.0.0.0";
+    refresh_local_ip(ipStr, sizeof(ipStr));
+
+    int sel = 0; bool redraw = true, redrawTop = true; u64 lastTick = 0;
+    while(aptMainLoop()) {
+        hidScanInput(); u32 down = hidKeysDown();
+        if(down & KEY_START) break;
+        if(down & KEY_UP) { sel = (sel + 3) % 4; redraw = true; redrawTop = true; }
+        if(down & KEY_DOWN) { sel = (sel + 1) % 4; redraw = true; redrawTop = true; }
+        if(down & KEY_TOUCH) {
+            touchPosition tp; hidTouchRead(&tp);
+            if(tp.py >= 20 && tp.py <= 58) { sel = 0; down |= KEY_A; }
+            else if(tp.py >= 64 && tp.py <= 102) { sel = 1; down |= KEY_A; }
+            else if(tp.py >= 108 && tp.py <= 146) { sel = 2; down |= KEY_A; }
+            else if(tp.py >= 152 && tp.py <= 190) { sel = 3; down |= KEY_A; }
+        }
+        if(down & KEY_A) {
+            refresh_local_ip(ipStr, sizeof(ipStr));
+            if(sel == 0) localsend_srv_run(ipStr);
+            else if(sel == 1) web_srv_run(ipStr);
+            else if(sel == 2) cia_browser_run();
+            else bridge_srv_run(ipStr);
+            gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
+            redraw = true; redrawTop = true;
+        }
+        if(osGetTime() - lastTick >= 5000) { refresh_local_ip(ipStr, sizeof(ipStr)); redrawTop = true; lastTick = osGetTime(); }
+        if(redraw || redrawTop) {
+            redraw = false; redrawTop = false;
+            draw_top_dashboard(ipStr, srvRes, sel);
+
+            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
+
+            fb_fill_rect(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(37,99,235) : RGB8(32,39,54));
+            fb_draw_rect_outline(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(147,197,253) : RGB8(58,68,90));
+            font12_draw_text(GFX_BOTTOM, 28, 33, 264, RGB8(255,255,255), "1. LocalSend 接收器");
+
+            fb_fill_rect(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(16,135,100) : RGB8(32,39,54));
+            fb_draw_rect_outline(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(110,231,183) : RGB8(58,68,90));
+            font12_draw_text(GFX_BOTTOM, 28, 77, 264, RGB8(255,255,255), "2. Web 文件服务器");
+
+            fb_fill_rect(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(124,58,237) : RGB8(32,39,54));
+            fb_draw_rect_outline(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(196,181,253) : RGB8(58,68,90));
+            font12_draw_text(GFX_BOTTOM, 28, 121, 264, RGB8(255,255,255), "3. 本地 CIA 安装器");
+
+            fb_fill_rect(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(180,83,9) : RGB8(32,39,54));
+            fb_draw_rect_outline(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(253,186,116) : RGB8(58,68,90));
+            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge");
+
+            font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), "[START] 退出程序");
+            gfxFlushBuffers();
+            gfxSwapBuffers();
+        }
+        gspWaitForVBlank();
+    }
+
+    if(s_socBuf) { socExit(); free(s_socBuf); }
+    mcuHwcExit(); acExit(); cfguExit(); amExit();
+    sound_exit(); font12_exit(); romfsExit(); gfxExit();
+    return 0;
+}
