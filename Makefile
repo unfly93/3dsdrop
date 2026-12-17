@@ -1,14 +1,14 @@
 export DEVKITPRO ?= /opt/devkitpro
 export DEVKITARM ?= $(DEVKITPRO)/devkitARM
 
-TARGET := localsend3ds-lite
+TARGET := 3dsdrop
 BUILD := build
 OUTPUT := output
 SOURCES := source
 ROMFS := romfs
 
-APP_TITLE := LocalSend 3DS Lite
-APP_DESC := LocalSend & NSA Web Receiver
+APP_TITLE := 3DSDrop
+APP_DESC := All-in-One 3DS Transfer & CIA Installer
 APP_AUTHOR := unfly93
 
 include $(DEVKITARM)/3ds_rules
@@ -26,7 +26,7 @@ CFILES := $(wildcard $(SOURCES)/*.c)
 OFILES := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
 
 ICON_SRC := $(firstword $(wildcard $(ROMFS)/icon.png $(LIBCTRU)/default_icon.png /home/repos/FBI-cia-bridge/icon.png /home/repos/NSA/icon.png))
-RSF_FILE := $(BUILD)/app.rsf
+RSF_FILE := app.rsf
 BANNERTOOL := $(shell command -v bannertool 2>/dev/null || find /home/repos /opt/devkitpro -name bannertool -type f 2>/dev/null | head -n 1)
 MAKEROM  := $(shell command -v makerom 2>/dev/null || find /home/repos /opt/devkitpro -name makerom -type f 2>/dev/null | head -n 1)
 

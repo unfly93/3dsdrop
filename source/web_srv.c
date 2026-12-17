@@ -398,10 +398,10 @@ static void handle_web(web_ctx_t* c, int sock) {
             }
             if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); }
         }
-        c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
-        te_session_t sess = {0};
+            te_session_t sess = {0};
         if(isCia) initRecvTicks = svcGetSystemTick() - _irk0;
-        if(ok) ok = te_session_begin_ex(&sess, &c->tele, baseName, saveBase, contentLen, initBuf, initLen, isCia, errD, sizeof(errD));
+        c->peakBps = 0; c->avgBps = 0; c->tele.processed = 0; c->tele.total = 0; c->tele.bytesPerSec = 0; c->elapsedMs = 0; c->startMs = osGetTime();
+                if(ok) ok = te_session_begin_ex(&sess, &c->tele, baseName, saveBase, contentLen, initBuf, initLen, isCia, errD, sizeof(errD));
         if(ok) c->tele.recvTicks += initRecvTicks;
         free(initBuf);
         u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
@@ -421,7 +421,14 @@ static void handle_web(web_ctx_t* c, int sock) {
             if(!te_session_commit_slot(&sess, si, clen, errD, sizeof(errD))) { ok = false; break; }
             rem -= clen; wTot += clen; c->tele.processed = wTot; bSince += clen;
             u64 now = osGetTime();
-            if(now - tLast >= 500) { u32 curB = (u32)(bSince / ((now - tLast) / 1000.0f)); c->tele.bytesPerSec = curB; if(curB > c->peakBps) c->peakBps = curB; if(now > c->startMs) c->avgBps = (u32)(wTot / ((now - c->startMs) / 1000.0f)); bSince = 0; tLast = now; }
+            u64 dtMs = (now >= tLast) ? (now - tLast) : 0;
+            if(dtMs >= 1000 && bSince >= 256 * 1024) {
+                u32 curB = (u32)((u64)bSince * 1000ULL / dtMs);
+                c->tele.bytesPerSec = curB;
+                if((now - c->startMs) >= 2000 && curB <= 4 * 1048576U && curB > c->peakBps) c->peakBps = curB;
+                if(now > c->startMs) c->avgBps = (u32)((wTot * 1000ULL) / (now - c->startMs));
+                bSince = 0; tLast = now;
+            }
         }
         if(sess.tele) ok = te_session_end(&sess, ok, contentLen, errD, sizeof(errD));
         c->elapsedMs = (u32)(osGetTime() - c->startMs);
@@ -581,7 +588,7 @@ void web_srv_run(const char* ipStr) {
                 c->tele.processed/1048576.0, c->tele.total/1048576.0,
                 c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
                 c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
-                (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
+                ((c->tele.active && c->startMs > 0 && osGetTime() >= c->startMs) ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
                 (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
                 (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
                 _hu / 1048576.0, _hf / 1048576.0,

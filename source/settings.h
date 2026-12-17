@@ -123,6 +123,15 @@ enum {
     CFG_ZIN_COUNT
 };
 
+enum {
+    CFG_ZLVL_0 = 0,
+    CFG_ZLVL_1,
+    CFG_ZLVL_3,
+    CFG_ZLVL_6,
+    CFG_ZLVL_9,
+    CFG_ZLVL_COUNT
+};
+
 /* ================= 档位数值表 ================= */
 extern const u32 g_cfgLocalBlkBytes[CFG_LBLK_COUNT];
 extern const u32 g_cfgPrefetchSlots[CFG_PF_SLOT_COUNT];
@@ -136,6 +145,7 @@ extern const u32 g_cfgNetBlkBytes[CFG_NBLK_COUNT];
 extern const u32 g_cfgNetSlotCounts[CFG_NSLOT_COUNT];
 extern const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT];
 extern const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT];
+extern const u8 g_cfgZlibLevelVals[CFG_ZLVL_COUNT];
 
 /* ================= 全局配置结构体 ================= */
 typedef struct {
@@ -147,6 +157,7 @@ typedef struct {
     u8 localPrefetchSlots; /* 0:1槽 / 1:2槽 */
     u8 localFsPrioIdx;     /* 0..3 -> 默认/-8/-16/-24 */
     u8 localRefreshIdx;    /* 0:1s / 1:不刷新 */
+    u8 ciaInstallMode;     /* 0:仅保存 / 1:自动安装 */
 
     /* 网络块 */
     u8 netPerfDebug;       /* 0:关 / 1:开（网络调试打点） */
@@ -157,7 +168,8 @@ typedef struct {
     u8 netSlotsIdx;        /* 0..6 -> 0/2/4/8/16/24/32槽 */
     u8 netBatchIdx;        /* 0..4 -> 关闭/512K/1M/2M/4M */
     u8 netBridgeZlib;      /* 0:关(直通) / 1:开(zlib) */
-    u8 netZlibInIdx;       /* 0..4 -> 16K..256K */
+    u8 netZlibInIdx;
+    u8 netZlibLevelIdx;       /* 0..4 -> 16K..256K */
 } app_settings_t;
 
 extern app_settings_t g_settings;

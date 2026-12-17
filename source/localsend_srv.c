@@ -28,9 +28,6 @@
 #define LS_DIRS_FILE "sdmc:/3ds/localsend3ds_dirs.txt"
 #define LS_MAX_DIRS 16
 
-static const char* const LS_DIRS[] = {"sdmc:/LocalSend","sdmc:/","sdmc:/3ds","sdmc:/roms","sdmc:/luma/titles"};
-#define LS_DIR_CNT (sizeof(LS_DIRS)/sizeof(LS_DIRS[0]))
-
 typedef struct { char id[64], name[256], token[32]; u64 size; } ls_file_t;
 typedef struct {
     volatile bool running; volatile bool cancelTransfer; volatile bool ciaInstallMode; Thread worker; int tcpSock, udpSock;
@@ -49,51 +46,6 @@ static void ls_log(ls_ctx_t* c, const char* msg) {
     c->logSeq++;
 }
 
-static void norm_dir(char* d) {
-    if(!d[0]) { strcpy(d, "sdmc:/LocalSend"); return; }
-    if(strncmp(d, "sdmc:/", 6) != 0) { char t[256]; snprintf(t, sizeof(t), d[0]=='/'?"sdmc:%s":"sdmc:/%s", d); snprintf(d, 256, "%s", t); }
-    size_t l = strlen(d); while(l > 6 && d[l-1] == '/') d[--l] = '\0';
-}
-static void save_dir(const char* d) { mkdir("sdmc:/3ds", 0777); FILE* fp = fopen(LS_CFG_PATH, "w"); if(fp) { fprintf(fp, "%s\n", d); fclose(fp); } }
-static void save_dirs(ls_ctx_t* c) {
-    mkdir("sdmc:/3ds", 0777);
-    FILE* fp = fopen(LS_DIRS_FILE, "w");
-    if(fp) { for(int i = 0; i < c->dirCount; i++) fprintf(fp, "%s\n", c->dirs[i]); fclose(fp); }
-    save_dir(c->saveDir);
-}
-static void load_dir(ls_ctx_t* c) {
-    c->dirCount = 0;
-    FILE* fp = fopen(LS_DIRS_FILE, "r");
-    if(fp) {
-        char line[256];
-        while(c->dirCount < LS_MAX_DIRS && fgets(line, sizeof(line), fp)) {
-            char* nl = strpbrk(line, "\r\n"); if(nl) *nl = '\0';
-            if(!line[0]) continue;
-            norm_dir(line);
-            snprintf(c->dirs[c->dirCount++], 256, "%s", line);
-        }
-        fclose(fp);
-    }
-    if(c->dirCount == 0) {
-        for(int i = 0; i < (int)LS_DIR_CNT && c->dirCount < LS_MAX_DIRS; i++)
-            snprintf(c->dirs[c->dirCount++], 256, "%s", LS_DIRS[i]);
-    }
-    snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[0]);
-    c->presetIdx = 0;
-    FILE* cf = fopen(LS_CFG_PATH, "r");
-    if(cf) {
-        char cur[256] = {0};
-        if(fgets(cur, sizeof(cur), cf)) {
-            char* nl = strpbrk(cur, "\r\n"); if(nl) *nl = '\0';
-            if(cur[0]) {
-                norm_dir(cur);
-                snprintf(c->saveDir, sizeof(c->saveDir), "%s", cur);
-                for(int i = 0; i < c->dirCount; i++) if(strcmp(c->dirs[i], cur) == 0) { c->presetIdx = i; break; }
-            }
-        }
-        fclose(cf);
-    }
-}
 static void san_rel(const char* in, char* out, size_t sz) {
     size_t j = 0;
     for(size_t i = 0; in[i] && j + 1 < sz; i++) {
@@ -114,7 +66,7 @@ static void send_resp(int sock, int code, const char* st, const char* ct, const 
 }
 static void send_ann_ip(int udp, u32 ipNet, bool ann) {
     char p[512];
-    snprintf(p, sizeof(p), "{\"alias\":\"Nintendo 3DS (Lite)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-localsend-lite-001\",\"port\":%d,\"protocol\":\"http\",\"download\":false,\"announce\":%s}", LS_PORT, ann?"true":"false");
+    snprintf(p, sizeof(p), "{\"alias\":\"Nintendo 3DS (3DSDrop)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-3dsdrop-001\",\"port\":%d,\"protocol\":\"http\",\"download\":false,\"announce\":%s}", LS_PORT, ann?"true":"false");
     struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(LS_PORT); a.sin_addr.s_addr = ipNet;
     sendto(udp, p, strlen(p), 0, (struct sockaddr*)&a, sizeof(a));
 }
@@ -269,7 +221,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
     br.preLen = hdrLen - hdrBytes; br.rxBuf = rxBuf; br.rxCap = rxCap;
     br.isChunked = isChunked; br.hasCL = hasCL; br.contentRem = contentLen;
 
-    const char* infoJson = "{\"alias\":\"Nintendo 3DS (Lite)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-localsend-lite-001\",\"port\":53317,\"protocol\":\"http\",\"download\":false}";
+    const char* infoJson = "{\"alias\":\"Nintendo 3DS (3DSDrop)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-3dsdrop-001\",\"port\":53317,\"protocol\":\"http\",\"download\":false}";
     if(strncmp(path, "/api/localsend/v2/info", 22)==0 || strncmp(path, "/api/localsend/v2/register", 26)==0) {
         u8 drain[512]; while((hasCL || isChunked) && !br.eof && !br.err && c->running) { if(br_read(&br, drain, sizeof(drain)) <= 0) break; }
         send_resp(sock, 200, "OK", "application/json", infoJson); free(rxBuf); close(sock); return;
@@ -341,13 +293,14 @@ static void handle_client(ls_ctx_t* c, int sock) {
             }
         }
 
+        c->peakBps = 0; c->avgBps = 0; c->tele.processed = 0; c->tele.total = 0; c->tele.bytesPerSec = 0; c->elapsedMs = 0; c->startMs = osGetTime();
         te_session_t sess = {0};
         if(ok) ok = te_session_begin_ex(&sess, &c->tele, target->name, c->saveDir, totalSize, initBuf, initLen, isCia, errDetail, sizeof(errDetail));
         if(ok) c->tele.recvTicks += initRecvTicks;
         free(initBuf);
 
         u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
-        c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
+       
         u64 writtenTotal = initLen, lastTime = c->startMs; u32 bytesSince = initLen;
         while(ok && c->running && !c->cancelTransfer) {
             u8* slotBuf = NULL; u32 slotIdx = 0;
@@ -377,11 +330,12 @@ static void handle_client(ls_ctx_t* c, int sock) {
             if(c->tele.total < writtenTotal) c->tele.total = writtenTotal;
             bytesSince += chunkLen;
             u64 now = osGetTime();
-            if(now - lastTime >= 500) {
-                u32 curB = (u32)(bytesSince / ((now - lastTime) / 1000.0f));
+            u64 dtMs = (now >= lastTime) ? (now - lastTime) : 0;
+            if(dtMs >= 1000 && bytesSince >= 256 * 1024) {
+                u32 curB = (u32)((u64)bytesSince * 1000ULL / dtMs);
                 c->tele.bytesPerSec = curB;
-                if(curB > c->peakBps) c->peakBps = curB;
-                if(now > c->startMs) c->avgBps = (u32)(writtenTotal / ((now - c->startMs) / 1000.0f));
+                if((now - c->startMs) >= 2000 && curB <= 4 * 1048576U && curB > c->peakBps) c->peakBps = curB;
+                if(now > c->startMs) c->avgBps = (u32)((writtenTotal * 1000ULL) / (now - c->startMs));
                 bytesSince = 0; lastTime = now;
             }
         }
@@ -449,83 +403,10 @@ static void worker_fn(void* arg) {
         svcSleepThread(15 * 1000 * 1000LL);
     }
 }
-static void dir_swkbd(ls_ctx_t* c) {
-    int cur = c->presetIdx;
-    if(cur < 0 || cur >= c->dirCount) cur = 0;
-    bool dirty = true;
-    while(aptMainLoop()) {
-        hidScanInput(); u32 d = hidKeysDown();
-        if(d & KEY_B) { save_dirs(c); break; }
-        if(d & KEY_UP) { cur = (cur - 1 + c->dirCount) % c->dirCount; dirty = true; }
-        if(d & KEY_DOWN) { cur = (cur + 1) % c->dirCount; dirty = true; }
-        if((d & KEY_L) && cur > 0) {
-            char tmp[256]; memcpy(tmp, c->dirs[cur], 256); memcpy(c->dirs[cur], c->dirs[cur-1], 256); memcpy(c->dirs[cur-1], tmp, 256);
-            if(c->presetIdx == cur) c->presetIdx = cur - 1; else if(c->presetIdx == cur - 1) c->presetIdx = cur;
-            cur--; save_dirs(c); dirty = true;
-        }
-        if((d & KEY_R) && cur + 1 < c->dirCount) {
-            char tmp[256]; memcpy(tmp, c->dirs[cur], 256); memcpy(c->dirs[cur], c->dirs[cur+1], 256); memcpy(c->dirs[cur+1], tmp, 256);
-            if(c->presetIdx == cur) c->presetIdx = cur + 1; else if(c->presetIdx == cur + 1) c->presetIdx = cur;
-            cur++; save_dirs(c); dirty = true;
-        }
-        if(d & KEY_A) {
-            c->presetIdx = cur; snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[cur]);
-            save_dirs(c); break;
-        }
-        if((d & KEY_X) && c->dirCount < LS_MAX_DIRS) {
-            SwkbdState swkbd; char buf[256] = {0};
-            swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
-            swkbdSetHintText(&swkbd, "输入新目录 (如 sdmc:/roms)");
-            swkbdSetInitialText(&swkbd, "sdmc:/");
-            swkbdSetValidation(&swkbd, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
-            if(swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_CONFIRM && buf[0]) {
-                norm_dir(buf);
-                snprintf(c->dirs[c->dirCount], 256, "%s", buf);
-                cur = c->dirCount++; save_dirs(c);
-            }
-            dirty = true;
-        }
-        if((d & KEY_Y) && c->dirCount > 1) {
-            for(int i = cur; i + 1 < c->dirCount; i++) memcpy(c->dirs[i], c->dirs[i+1], 256);
-            c->dirCount--;
-            if(cur >= c->dirCount) cur = c->dirCount - 1;
-            if(c->presetIdx >= c->dirCount) c->presetIdx = c->dirCount - 1;
-            snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[c->presetIdx]);
-            save_dirs(c); dirty = true;
-        }
-        if(dirty) {
-            dirty = false;
-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
-            char hd[64]; snprintf(hd, sizeof(hd), "自定义目录列表 (%d/%d)", c->dirCount, LS_MAX_DIRS);
-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), hd); fb_draw_topbar_status();
-            int topIdx = cur >= 10 ? cur - 9 : 0;
-            for(int i = topIdx; i < c->dirCount && i < topIdx + 10; i++) {
-                int y = 30 + (i - topIdx) * 20;
-                if(i == cur) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 99, 235));
-                char line[280];
-                snprintf(line, sizeof(line), "%s%d. %s", (i == c->presetIdx) ? "* " : "  ", i + 1, c->dirs[i]);
-                font12_draw_text(GFX_TOP, 12, y, 376, i == cur ? RGB8(255,255,255) : RGB8(220,230,242), line);
-            }
-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
-            font12_draw_text(GFX_BOTTOM, 14, 24, 292, RGB8(140, 190, 255), "目录列表操作:");
-            font12_draw_text(GFX_BOTTOM, 14, 52, 292, RGB8(230, 236, 245),
-                "[上/下] 选择目录\n"
-                "[A] 设为当前保存目录\n"
-                "[X] 添加新目录\n"
-                "[Y] 删除选中目录\n"
-                "[L / R] 上移 / 下移顺序\n"
-                "[B] 保存并返回");
-            gfxFlushBuffers();
-            gfxSwapBuffers();
-        }
-        gspWaitForVBlank();
-    }
-}
 
 void localsend_srv_run(const char* ipStr) {
     ls_ctx_t* c = (ls_ctx_t*)calloc(1, sizeof(ls_ctx_t)); if(!c) return;
-    c->running = true; c->ciaInstallMode = true; c->tcpSock = c->udpSock = -1;
+    c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1;
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 LocalSend 发送...");
     dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
@@ -568,7 +449,7 @@ void localsend_srv_run(const char* ipStr) {
             else if(!c->tele.active) break;
         }
         if(!c->tele.active) {
-            if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; ls_log(c, c->ciaInstallMode ? "[模式] CIA自动安装" : "[模式] 仅保存文件(不安装)"); needDraw = true; }
+            if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); ls_log(c, c->ciaInstallMode ? "[模式] CIA自动安装(已保存)" : "[模式] 仅保存文件(已保存)"); needDraw = true; }
             else if(down & KEY_X) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
             else if(down & KEY_SELECT) { settings_menu_run(); needDraw = true; botSync = 2; }
         }
@@ -603,7 +484,7 @@ void localsend_srv_run(const char* ipStr) {
                 c->tele.processed/1048576.0, c->tele.total/1048576.0,
                 c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
                 c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
-                (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
+                ((c->tele.active && c->startMs > 0 && osGetTime() >= c->startMs) ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
                 (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
                 (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
                 _hu / 1048576.0, _hf / 1048576.0);

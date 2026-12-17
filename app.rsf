@@ -1,7 +1,7 @@
 # The template of the CIAs NSA makes from a .3dsx (source/fbi/homeicon.c): buildtools' template.rsf with a RomFS
 # (the .3dsx's own replaces it) and 124 MB on a New 3DS, the memory a .3dsx gets from the Homebrew Launcher there.
 BasicInfo:
-  Title                   : "LocalSend 3DS Lite"
+  Title                   : 3DSDrop
   ProductCode             : "CTR-P-LSL3"
   Logo                    : Homebrew
 

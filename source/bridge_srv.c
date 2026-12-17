@@ -37,15 +37,6 @@ static void br_log(br_ctx_t* c, const char* msg) {
     else { memmove(c->logs[0], c->logs[1], sizeof(c->logs[0]) * 7); snprintf(c->logs[7], 88, "%s", msg); }
     c->logSeq++;
 }
-static void br_load_dir(br_ctx_t* c) {
-    snprintf(c->saveDir, sizeof(c->saveDir), "sdmc:/LocalSend");
-    FILE* fp = fopen("sdmc:/3ds/localsend3ds_dir.txt", "r");
-    if(fp) {
-        char b[256] = {0};
-        if(fgets(b, sizeof(b), fp)) { char* nl = strpbrk(b, "\r\n"); if(nl) *nl = '\0'; if(b[0]) snprintf(c->saveDir, sizeof(c->saveDir), "%s", b); }
-        fclose(fp);
-    }
-}
 static int br_recv(int sock, u8* dst, int len, volatile bool* run, volatile bool* cancel) {
     u64 t0 = osGetTime();
     while(*run) {
@@ -90,9 +81,19 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
     if(connect(s, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close(s); br_log(c, "[失败] 连接电脑失败"); return false; }
     te_configure_client_socket(s);
 
+    u8 zlvlIdx = (g_settings.netZlibLevelIdx < CFG_ZLVL_COUNT) ? g_settings.netZlibLevelIdx : CFG_ZLVL_6;
+    u8 zlvl = c->useZlib ? g_cfgZlibLevelVals[zlvlIdx] : 0;
     char req[768];
-    int rn = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAccept-Encoding: %s\r\nConnection: close\r\n\r\n",
-        path, host, port, c->useZlib ? "gzip, deflate" : "identity");
+    int rn = 0;
+    if(zlvl > 0) {
+        rn = snprintf(req, sizeof(req),
+            "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAccept-Encoding: gzip, deflate\r\nX-Zlib-Level: %u\r\nConnection: close\r\n\r\n",
+            path, host, port, (unsigned)zlvl);
+    } else {
+        rn = snprintf(req, sizeof(req),
+            "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
+            path, host, port);
+    }
     te_send_all(s, req, (size_t)rn);
 
     char hdr[4096]; int hlen = 0; char* bend = NULL;
@@ -151,10 +152,10 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
         }
     }
 
-    c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
     te_session_t sess = {0};
     if(isCia) initRecvTicks = svcGetSystemTick() - _irk0;
-    if(ok) ok = te_session_begin_ex(&sess, &c->tele, name, c->saveDir, expectTot, initBuf, initLen, isCia, errD, sizeof(errD));
+    c->peakBps = 0; c->avgBps = 0; c->tele.processed = 0; c->tele.total = 0; c->tele.bytesPerSec = 0; c->elapsedMs = 0; c->startMs = osGetTime();
+        if(ok) ok = te_session_begin_ex(&sess, &c->tele, name, c->saveDir, expectTot, initBuf, initLen, isCia, errD, sizeof(errD));
     if(ok) c->tele.recvTicks += initRecvTicks;
     free(initBuf);
 
@@ -189,7 +190,14 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
             if(!te_session_commit_slot(&sess, si, clen, errD, sizeof(errD))) { ok = false; break; }
             wTot += clen; c->tele.processed = wTot; if(c->tele.total < wTot) c->tele.total = wTot; bSince += clen;
             u64 now = osGetTime();
-            if(now - tLast >= 500) { u32 cb = (u32)(bSince / ((now - tLast) / 1000.0f)); c->tele.bytesPerSec = cb; if(cb > c->peakBps) c->peakBps = cb; if(now > c->startMs) c->avgBps = (u32)(wTot / ((now - c->startMs) / 1000.0f)); bSince = 0; tLast = now; }
+            u64 dtMs = (now >= tLast) ? (now - tLast) : 0;
+            if(dtMs >= 1000 && bSince >= 256 * 1024) {
+                u32 curB = (u32)((u64)bSince * 1000ULL / dtMs);
+                c->tele.bytesPerSec = curB;
+                if((now - c->startMs) >= 2000 && curB <= 4 * 1048576U && curB > c->peakBps) c->peakBps = curB;
+                if(now > c->startMs) c->avgBps = (u32)((wTot * 1000ULL) / (now - c->startMs));
+                bSince = 0; tLast = now;
+            }
         }
         if(eof) break;
     }
@@ -266,7 +274,7 @@ static void br_worker(void* arg) {
 
 void bridge_srv_run(const char* ipStr) {
     br_ctx_t* c = (br_ctx_t*)calloc(1, sizeof(br_ctx_t)); if(!c) return;
-    c->running = true; c->ciaInstallMode = true; c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
+    c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 CIA Bridge 连接...");
     dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
@@ -319,23 +327,22 @@ void bridge_srv_run(const char* ipStr) {
             fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(180, 83, 9));
             font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "CIA Bridge 接收器"); fb_draw_topbar_status();
             u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
-            u32 _zInK = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K] / 1024;
             char t[1024];
             snprintf(t, sizeof(t),
                 "地址: %s:%d   目录: %s\n"
-                "状态: %s   [CIA:%s]  zlib:%s(%luK)\n"
+                "状态: %s   [CIA:%s]\n"
                 "文件: %s\n"
                 "进度: %.2f / %.2f MiB (%.1f%%)\n"
                 "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
                 "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
                 "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
                 c->ipStr, BR_TCP_PORT, c->saveDir,
-                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存", c->useZlib ? "开" : "关", (unsigned long)_zInK,
+                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存",
                 c->tele.currentFile[0] ? c->tele.currentFile : "-",
                 c->tele.processed/1048576.0, c->tele.total/1048576.0,
                 c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
                 c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
-                (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
+                ((c->tele.active && c->startMs > 0 && osGetTime() >= c->startMs) ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
                 (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
                 (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
                 _hu / 1048576.0, _hf / 1048576.0);

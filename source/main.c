@@ -57,15 +57,23 @@ static Result init_services(void) {
     return 0;
 }
 
-static void refresh_local_ip(char* ipStr, size_t sz) {
-    u32 wip = gethostid();
-    if(wip == 0 || wip == htonl(INADDR_LOOPBACK)) {
-        u32 t = 0;
-        if(R_SUCCEEDED(ACU_GetWifiStatus(&t)) && t) wip = t;
-    }
-    if(wip != 0 && wip != htonl(INADDR_LOOPBACK)) {
+static void refresh_local_net(char* ipStr, size_t ipSz, char* ssidStr, size_t ssidSz) {
+    u32 wifiSt = 0;
+    bool hasWifi = R_SUCCEEDED(ACU_GetWifiStatus(&wifiSt)) && wifiSt != 0;
+    u32 wip = hasWifi ? gethostid() : 0;
+    if(hasWifi && wip != 0 && wip != htonl(INADDR_LOOPBACK)) {
         struct in_addr ia = { .s_addr = wip };
-        snprintf(ipStr, sz, "%s", inet_ntoa(ia));
+        snprintf(ipStr, ipSz, "%s", inet_ntoa(ia));
+        char rawSsid[33] = {0};
+        if(R_SUCCEEDED(ACU_GetSSID(rawSsid)) && rawSsid[0] != '\0') {
+            rawSsid[32] = '\0';
+            snprintf(ssidStr, ssidSz, "%s", rawSsid);
+        } else {
+            snprintf(ssidStr, ssidSz, "已连接");
+        }
+    } else {
+        snprintf(ipStr, ipSz, "0.0.0.0");
+        snprintf(ssidStr, ssidSz, "未连接");
     }
 }
 
@@ -81,7 +89,7 @@ static void load_default_dir(char* out, size_t sz) {
         fclose(fp);
     }
 }
-static void draw_top_dashboard(const char* ipStr, Result srvRes, int sel) {
+static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result srvRes, int sel) {
     FS_ArchiveResource ri = {0}; double totG = 0, freeG = 0, usedG = 0; float ratio = 0.0f;
     if(R_SUCCEEDED(FSUSER_GetArchiveResource(&ri, SYSTEM_MEDIATYPE_SD)) && ri.totalClusters > 0) {
         totG = ((double)ri.totalClusters * ri.clusterSize) / 1073741824.0;
@@ -92,13 +100,13 @@ static void draw_top_dashboard(const char* ipStr, Result srvRes, int sel) {
     bool online = (strcmp(ipStr, "0.0.0.0") != 0);
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
     fb_fill_rect(GFX_TOP, 0, 0, 400, 26, RGB8(36, 78, 130));
-    font12_draw_text(GFX_TOP, 12, 7, 200, RGB8(255, 255, 255), "LocalSend 3DS Lite");
+    font12_draw_text(GFX_TOP, 12, 7, 200, RGB8(255, 255, 255), "3DSDrop");
     fb_draw_topbar_status();
     fb_fill_rect(GFX_TOP, 12, 36, 376, 54, RGB8(24, 30, 42));
     fb_draw_rect_outline(GFX_TOP, 12, 36, 376, 54, RGB8(45, 55, 75));
     char l1[128], l2[128];
-    snprintf(l1, sizeof(l1), "Wi-Fi: %s   IP: %s", online ? "已连接" : "未连接", ipStr);
-    snprintf(l2, sizeof(l2), "机型: %s%s", s_isN3ds ? "New 3DS (804MHz)" : "Old 3DS", R_FAILED(srvRes) ? "   [CIA权限受限]" : "");
+    snprintf(l1, sizeof(l1), "Wi-Fi: %s", online ? ssidStr : "未连接");
+    snprintf(l2, sizeof(l2), "IP: %s%s", ipStr, R_FAILED(srvRes) ? "   [CIA权限受限]" : "");
     font12_draw_text(GFX_TOP, 22, 45, 356, online ? RGB8(110, 231, 183) : RGB8(251, 191, 36), l1);
     font12_draw_text(GFX_TOP, 22, 66, 356, RGB8(210, 220, 235), l2);
     fb_fill_rect(GFX_TOP, 12, 100, 376, 56, RGB8(24, 30, 42));
@@ -127,8 +135,8 @@ int main(int argc, char* argv[]) {
     APT_SetAppCpuTimeLimit(30);
     AM_InitializeExternalTitleDatabase(false);
 
-    char ipStr[32] = "0.0.0.0";
-    refresh_local_ip(ipStr, sizeof(ipStr));
+    char ipStr[32] = "0.0.0.0", ssidStr[40] = "未连接";
+    refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr));
 
     int sel = 0; bool redraw = true, redrawTop = true; u64 lastTick = 0;
     while(aptMainLoop()) {
@@ -145,7 +153,7 @@ int main(int argc, char* argv[]) {
             else if(tp.py >= 152 && tp.py <= 190) { sel = 3; down |= KEY_A; }
         }
         if(down & KEY_A) {
-            refresh_local_ip(ipStr, sizeof(ipStr));
+            refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr));
             if(sel == 0) localsend_srv_run(ipStr);
             else if(sel == 1) web_srv_run(ipStr);
             else if(sel == 2) cia_browser_run();
@@ -153,10 +161,10 @@ int main(int argc, char* argv[]) {
             gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
             redraw = true; redrawTop = true;
         }
-        if(osGetTime() - lastTick >= 5000) { refresh_local_ip(ipStr, sizeof(ipStr)); redrawTop = true; lastTick = osGetTime(); }
+        if(osGetTime() - lastTick >= 5000) { refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr)); redrawTop = true; lastTick = osGetTime(); }
         if(redraw || redrawTop) {
             redraw = false; redrawTop = false;
-            draw_top_dashboard(ipStr, srvRes, sel);
+            draw_top_dashboard(ipStr, ssidStr, srvRes, sel);
 
             fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
 
@@ -174,7 +182,7 @@ int main(int argc, char* argv[]) {
 
             fb_fill_rect(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(180,83,9) : RGB8(32,39,54));
             fb_draw_rect_outline(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(253,186,116) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge");
+            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge 接收器");
 
             font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), "[SELECT] 设置   [START] 退出程序");
             gfxFlushBuffers();

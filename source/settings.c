@@ -33,6 +33,7 @@ const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT] = {
 const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT] = {
     16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024, 256 * 1024
 };
+const u8 g_cfgZlibLevelVals[CFG_ZLVL_COUNT] = { 0, 1, 3, 6, 9 };
 
 /* ================= 显示标签表 ================= */
 static const char* const s_lblBool[2]                  = { "关", "开" };
@@ -50,6 +51,7 @@ static const char* const s_lblNetSlots[CFG_NSLOT_COUNT]= { "0槽(直通)", "2槽
 static const char* const s_lblNetBatch[CFG_NBATCH_COUNT]= { "关闭", "512K", "1M", "2M", "4M" };
 static const char* const s_lblZlibMode[2]              = { "关(直通)", "开(zlib)" };
 static const char* const s_lblZlibIn[CFG_ZIN_COUNT]    = { "16K", "32K", "64K", "128K", "256K" };
+static const char* const s_lblZlibLvl[CFG_ZLVL_COUNT]  = { "0(关)", "1(极速)", "3(低)", "6(默认)", "9(高)" };
 
 app_settings_t g_settings;
 
@@ -100,18 +102,20 @@ void settings_fill_defaults(app_settings_t* cfg) {
     cfg->localDblBuf        = n3ds ? 1 : 0;
     cfg->localPrefetch      = n3ds ? CFG_PF_CORE2 : CFG_PF_OFF;
     cfg->localPrefetchSlots = CFG_PF_SLOT_1;
-    cfg->localFsPrioIdx     = CFG_FS_PRIO_HIGH;
+    cfg->localFsPrioIdx     = n3ds ? CFG_FS_PRIO_MAX : CFG_FS_PRIO_HIGH;
     cfg->localRefreshIdx    = CFG_REF_1S;
+    cfg->ciaInstallMode     = 1;
 
     cfg->netPerfDebug       = 0;
     cfg->netSocBufIdx       = CFG_SOC_2M;
     cfg->netSockBufIdx      = CFG_SOCK_32K;
-    cfg->netLsRxBufIdx      = CFG_LSRX_32K;
-    cfg->netBlkIdx          = n3ds ? CFG_NBLK_512K : CFG_NBLK_256K;
+    cfg->netLsRxBufIdx      = n3ds ? CFG_LSRX_128K : CFG_LSRX_32K;
+    cfg->netBlkIdx          = n3ds ? CFG_NBLK_1M : CFG_NBLK_256K;
     cfg->netSlotsIdx        = n3ds ? CFG_NSLOT_8 : CFG_NSLOT_4;
-    cfg->netBatchIdx        = n3ds ? CFG_NBATCH_1M : CFG_NBATCH_512K;
+    cfg->netBatchIdx        = n3ds ? CFG_NBATCH_2M : CFG_NBATCH_512K;
     cfg->netBridgeZlib      = 0;
     cfg->netZlibInIdx       = CFG_ZIN_32K;
+    cfg->netZlibLevelIdx    = CFG_ZLVL_6;
 }
 
 void settings_clamp(app_settings_t* cfg) {
@@ -123,6 +127,7 @@ void settings_clamp(app_settings_t* cfg) {
     cfg->localPrefetchSlots = clamp_u8(cfg->localPrefetchSlots, CFG_PF_SLOT_COUNT);
     cfg->localFsPrioIdx     = clamp_u8(cfg->localFsPrioIdx, CFG_FS_PRIO_COUNT);
     cfg->localRefreshIdx    = clamp_u8(cfg->localRefreshIdx, CFG_REF_COUNT);
+    cfg->ciaInstallMode     = clamp_u8(cfg->ciaInstallMode, 2);
 
     cfg->netPerfDebug       = clamp_u8(cfg->netPerfDebug, 2);
     cfg->netSocBufIdx       = clamp_u8(cfg->netSocBufIdx, CFG_SOC_COUNT);
@@ -133,6 +138,7 @@ void settings_clamp(app_settings_t* cfg) {
     cfg->netBatchIdx        = clamp_u8(cfg->netBatchIdx, CFG_NBATCH_COUNT);
     cfg->netBridgeZlib      = clamp_u8(cfg->netBridgeZlib, 2);
     cfg->netZlibInIdx       = clamp_u8(cfg->netZlibInIdx, CFG_ZIN_COUNT);
+    cfg->netZlibLevelIdx    = clamp_u8(cfg->netZlibLevelIdx, CFG_ZLVL_COUNT);
 }
 
 void settings_init(void) {
@@ -151,6 +157,7 @@ void settings_init(void) {
         else if(strcmp(key, "localPrefetchSlots") == 0) g_settings.localPrefetchSlots = (u8)val;
         else if(strcmp(key, "localFsPrioIdx") == 0) g_settings.localFsPrioIdx = (u8)val;
         else if(strcmp(key, "localRefreshIdx") == 0) g_settings.localRefreshIdx = (u8)val;
+        else if(strcmp(key, "ciaInstallMode") == 0) g_settings.ciaInstallMode = (u8)val;
         else if(strcmp(key, "netPerfDebug") == 0) g_settings.netPerfDebug = (u8)val;
         else if(strcmp(key, "netSocBufIdx") == 0) g_settings.netSocBufIdx = (u8)val;
         else if(strcmp(key, "netSockBufIdx") == 0) g_settings.netSockBufIdx = (u8)val;
@@ -160,6 +167,7 @@ void settings_init(void) {
         else if(strcmp(key, "netBatchIdx") == 0) g_settings.netBatchIdx = (u8)val;
         else if(strcmp(key, "netBridgeZlib") == 0) g_settings.netBridgeZlib = (u8)val;
         else if(strcmp(key, "netZlibInIdx") == 0) g_settings.netZlibInIdx = (u8)val;
+        else if(strcmp(key, "netZlibLevelIdx") == 0) g_settings.netZlibLevelIdx = (u8)val;
     }
     fclose(fp);
     settings_clamp(&g_settings);
@@ -178,6 +186,7 @@ bool settings_save(void) {
         "localPrefetchSlots=%u\n"
         "localFsPrioIdx=%u\n"
         "localRefreshIdx=%u\n"
+        "ciaInstallMode=%u\n"
         "netPerfDebug=%u\n"
         "netSocBufIdx=%u\n"
         "netSockBufIdx=%u\n"
@@ -186,7 +195,8 @@ bool settings_save(void) {
         "netSlotsIdx=%u\n"
         "netBatchIdx=%u\n"
         "netBridgeZlib=%u\n"
-        "netZlibInIdx=%u\n",
+        "netZlibInIdx=%u\n"
+        "netZlibLevelIdx=%u\n",
         g_settings.localPerfDebug,
         g_settings.localBlkIdx,
         g_settings.localDblBuf,
@@ -194,6 +204,7 @@ bool settings_save(void) {
         g_settings.localPrefetchSlots,
         g_settings.localFsPrioIdx,
         g_settings.localRefreshIdx,
+        g_settings.ciaInstallMode,
         g_settings.netPerfDebug,
         g_settings.netSocBufIdx,
         g_settings.netSockBufIdx,
@@ -202,7 +213,8 @@ bool settings_save(void) {
         g_settings.netSlotsIdx,
         g_settings.netBatchIdx,
         g_settings.netBridgeZlib,
-        g_settings.netZlibInIdx
+        g_settings.netZlibInIdx,
+        g_settings.netZlibLevelIdx
     );
     fclose(fp);
     return true;
@@ -281,6 +293,7 @@ bool settings_menu_run(void) {
         { "合批写入上限", "合并连续槽位批量写盘上限(关闭/512K~4M)", &tmp.netBatchIdx, CFG_NBATCH_COUNT, s_lblNetBatch },
         { "Bridge zlib压缩", "CIA Bridge HTTP压缩开关(需电脑端支持gzip响应)", &tmp.netBridgeZlib, 2, s_lblZlibMode },
         { "zlib 输入缓冲", "开启zlib时的zIn解压输入缓冲大小(16K~256K)", &tmp.netZlibInIdx, CFG_ZIN_COUNT, s_lblZlibIn },
+        { "zlib 压缩等级", "传给电脑端 CIA Bridge 的压缩等级(0关/1/3/6/9)", &tmp.netZlibLevelIdx, CFG_ZLVL_COUNT, s_lblZlibLvl },
     };
 
     const int localCnt = (int)(sizeof(localItems) / sizeof(localItems[0]));
@@ -364,8 +377,9 @@ bool settings_menu_run(void) {
                 fb_draw_rect_outline(GFX_TOP, 204, 28, 186, 18, tab == 1 ? RGB8(110, 231, 183) : RGB8(58, 68, 90));
                 font12_draw_text(GFX_TOP, 248, 31, 140, RGB8(255, 255, 255), "网络传输 (R)");
 
+                int step = (cnt > 9) ? 18 : 20;
                 for(int i = 0; i < cnt; i++) {
-                    int y = 50 + i * 20;
+                    int y = 50 + i * step;
                     bool sel = (i == cur);
                     if(sel) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 62, 105));
                     font12_draw_text(GFX_TOP, 14, y, 165, sel ? RGB8(255, 255, 255) : RGB8(215, 225, 238), items[i].name);

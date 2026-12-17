@@ -284,29 +284,40 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
         }
     } else {
         bool sawMemFail = false, sawThFail = false;
-        for(int si = (int)slotIdx; si >= CFG_NSLOT_2; si--) {
-            u32 slots = g_cfgNetSlotCounts[si];
-            s->storage = (u8*)memalign(0x1000, (size_t)slots * s->blockSize);
-            if(!s->storage) { sawMemFail = true; continue; }
-            s->slotCount = slots;
-            s->writerThread = threadCreate(writer_thread_fn, s, 0x10000, 0x20, 0, false);
-            if(s->writerThread) {
-                s->asyncEnabled = true;
-                if(tele) tele->queueSlots = slots;
-                break;
+        u32 origBlk = s->blockSize;
+        u32 curBlk = origBlk;
+        while(!s->asyncEnabled) {
+            for(int si = (int)slotIdx; si >= CFG_NSLOT_2; si--) {
+                u32 slots = g_cfgNetSlotCounts[si];
+                s->storage = (u8*)memalign(0x1000, (size_t)slots * curBlk);
+                if(!s->storage) { sawMemFail = true; continue; }
+                s->blockSize = curBlk;
+                s->slotCount = slots;
+                s->writerThread = threadCreate(writer_thread_fn, s, 0x10000, 0x20, 0, false);
+                if(s->writerThread) {
+                    s->asyncEnabled = true;
+                    if(tele) tele->queueSlots = slots;
+                    break;
+                }
+                sawThFail = true;
+                free(s->storage); s->storage = NULL; s->slotCount = 0;
             }
-            sawThFail = true;
-            free(s->storage); s->storage = NULL; s->slotCount = 0;
+            if(s->asyncEnabled || curBlk <= 128 * 1024) break;
+            curBlk /= 2;
         }
 
         if(s->asyncEnabled) {
+            if(s->blockSize < origBlk) {
+                fb_report_add(&rep, "单块:%luK->%luK(连续内存不足)",
+                    (unsigned long)(origBlk / 1024), (unsigned long)(s->blockSize / 1024));
+            }
             if(s->slotCount < reqSlots) {
                 fb_report_add(&rep, "槽位:%lu->%lu(%s)",
                     (unsigned long)reqSlots, (unsigned long)s->slotCount,
                     (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
             }
         } else {
-            /* 16/8/4/2 全失败 -> 逐级回落到 0槽(直通) */
+            s->blockSize = origBlk;
             if(!alloc_direct_block(s, &rep)) {
                 snprintf(errOut, errSize, "Slot OOM (0槽128K失败)");
                 te_session_end(s, false, totalSize, errOut, errSize);
