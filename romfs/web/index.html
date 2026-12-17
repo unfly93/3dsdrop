@@ -424,7 +424,6 @@ function folderMenu(){
 
 function entryActions(f){
   const path = join(cwd, f.name);
-  const isCia = !f.dir && /\.cia$/i.test(f.name);
   return [
     f.dir && ['folder', '打开', () => openEntry(f)],
     !f.dir && ['download', '下载', () => download(f)],
@@ -619,14 +618,6 @@ async function deleteMany(files){
     sel.clear(); toast('已删除', 'ok'); go(cwd);
   });
 }
-async function installCia(f){
-  if(!await confirmAsk('确定安装 "' + f.name + '" 到 3DS 主机？', false, '安装 CIA')) return;
-  run(async () => {
-    toast('正在安装: ' + f.name);
-    await api('POST', 'install', {path:join(cwd, f.name)});
-    toast('已安装: ' + f.name, 'ok');
-  });
-}
 
 function toClip(paths){
   paths = paths || selected().map(f => join(cwd, f.name));
@@ -803,7 +794,7 @@ async function enqueue(jobs){
     if(j.file && /\.cia$/i.test(j.file.name)){
       if(!hasFolder && ciaAction === 'install'){
         j.installAfter = true;
-        j.path = '/nsa/web-install/' + j.file.name;
+        j.path = '/3dsdrop/web-install/' + j.file.name;
       } else {
         j.installAfter = false;
         if(!j.path) j.path = cwd + j.file.name;

@@ -3,6 +3,8 @@
 #include "font12.h"
 #include "sound.h"
 #include "transfer_engine.h"
+#include "http_stream.h"
+#include "net_ui.h"
 #include "settings.h"
 #include "dir_picker.h"
 #include <arpa/inet.h>
@@ -32,19 +34,14 @@ typedef struct { char id[64], name[256], token[32]; u64 size; } ls_file_t;
 typedef struct {
     volatile bool running; volatile bool cancelTransfer; volatile bool ciaInstallMode; Thread worker; int tcpSock, udpSock;
     ls_file_t files[LS_MAX_FILES]; int fileCount;
-    char dirs[LS_MAX_DIRS][256]; int dirCount;
-    char saveDir[256]; int presetIdx; char ipStr[32], idleStatus[160];
-    char logs[8][88]; int logCnt; u32 logSeq;
+    char saveDir[256]; char ipStr[32], idleStatus[160];
+    net_log_t log;
     u32 peakBps, avgBps, elapsedMs; u64 startMs;
     volatile int batchPending; volatile u64 batchLastMs;
     te_telemetry_t tele;
 } ls_ctx_t;
 
-static void ls_log(ls_ctx_t* c, const char* msg) {
-    if(c->logCnt < 8) { snprintf(c->logs[c->logCnt++], 88, "%s", msg); }
-    else { memmove(c->logs[0], c->logs[1], sizeof(c->logs[0]) * 7); snprintf(c->logs[7], 88, "%s", msg); }
-    c->logSeq++;
-}
+static void ls_log(ls_ctx_t* c, const char* msg) { net_log_add(&c->log, msg); }
 
 static void san_rel(const char* in, char* out, size_t sz) {
     size_t j = 0;
@@ -88,109 +85,6 @@ static void get_q(const char* path, const char* k, char* out, size_t sz) {
     }
 }
 
-typedef struct {
-    int sock; volatile bool* running; volatile bool* cancel; const u8* preBuf; int preLen, prePos;
-    u8* rxBuf; int rxPos, rxLen, rxCap; bool isChunked, hasCL, chunkCrlf, eof, err;
-    u64 contentRem, chunkRem;
-} br_t;
-
-static bool hdr_chunked(const char* h) {
-    for(const char* p = h; *p; ) {
-        if(strncasecmp(p, "Transfer-Encoding:", 18)==0) {
-            const char* e = strstr(p, "\r\n"); if(!e) e = p + strlen(p);
-            for(const char* s = p + 18; s + 7 <= e; s++) if(strncasecmp(s, "chunked", 7)==0) return true;
-        }
-        const char* nl = strstr(p, "\r\n"); if(!nl) break; p = nl + 2;
-    }
-    return false;
-}
-static bool hdr_cl(const char* h, u64* out) {
-    for(const char* p = h; *p; ) {
-        if(strncasecmp(p, "Content-Length:", 15)==0) { *out = strtoull(p + 15, NULL, 10); return true; }
-        const char* nl = strstr(p, "\r\n"); if(!nl) break; p = nl + 2;
-    }
-    return false;
-}
-static int ls_recv(br_t* r, u8* dst, int len) {
-    u64 t0 = osGetTime();
-    while(*r->running) {
-        if(r->cancel && *r->cancel) { errno = ECANCELED; return -1; }
-        int n = te_recv_chunk(r->sock, dst, len, r->running, 500);
-        if(n >= 0) return n;
-        if(errno != ETIMEDOUT) return -1;
-        if(osGetTime() - t0 >= 8000) { errno = ETIMEDOUT; return -1; }
-    }
-    errno = ECANCELED; return -1;
-}
-static bool br_fill(br_t* r) {
-    r->rxPos = r->rxLen = 0;
-    if(r->prePos < r->preLen) {
-        int n = r->preLen - r->prePos; if(n > r->rxCap) n = r->rxCap;
-        memcpy(r->rxBuf, r->preBuf + r->prePos, (size_t)n); r->prePos += n; r->rxLen = n; return true;
-    }
-    if(r->cancel && *r->cancel) { r->err = true; return false; }
-    int n = ls_recv(r, r->rxBuf, r->rxCap);
-    if(r->cancel && *r->cancel) { r->err = true; return false; }
-    if(n > 0) { r->rxLen = n; return true; }
-    if(n == 0) r->eof = true; else r->err = true; return false;
-}
-static inline bool br_byte(br_t* r, u8* out) {
-    if(r->rxPos < r->rxLen) { *out = r->rxBuf[r->rxPos++]; return true; }
-    if(!br_fill(r)) { r->err = true; return false; }
-    *out = r->rxBuf[r->rxPos++]; return true;
-}
-static int br_raw(br_t* r, u8* dst, u32 len) {
-    if(!len) return 0;
-    if(r->rxPos < r->rxLen) { u32 av = (u32)(r->rxLen - r->rxPos), tk = len < av ? len : av; memcpy(dst, r->rxBuf + r->rxPos, tk); r->rxPos += (int)tk; return (int)tk; }
-    if(r->prePos < r->preLen) { u32 av = (u32)(r->preLen - r->prePos), tk = len < av ? len : av; memcpy(dst, r->preBuf + r->prePos, tk); r->prePos += (int)tk; return (int)tk; }
-    if((int)len >= r->rxCap || !r->isChunked) {
-        if(r->cancel && *r->cancel) { r->err = true; return -1; }
-        int n = ls_recv(r, dst, (int)len);
-        if(r->cancel && *r->cancel) { r->err = true; return -1; }
-        if(n <= 0) { if(n < 0) r->err = true; else r->eof = true; }
-        return n;
-    }
-    if(!br_fill(r)) return r->err ? -1 : 0;
-    u32 av = (u32)r->rxLen, tk = len < av ? len : av; memcpy(dst, r->rxBuf, tk); r->rxPos = (int)tk; return (int)tk;
-}
-
-static int br_read(br_t* r, u8* dst, u32 maxLen) {
-    if(r->err) return -1;
-    if(r->eof) return 0;
-    if(!r->isChunked) {
-        if(r->hasCL) {
-            if(!r->contentRem) { r->eof = true; return 0; }
-            u32 w = r->contentRem < maxLen ? (u32)r->contentRem : maxLen;
-            int n = br_raw(r, dst, w);
-            if(n > 0) { r->contentRem -= (u64)n; if(!r->contentRem) r->eof = true; return n; }
-            r->err = true; return -1;
-        }
-        int n = br_raw(r, dst, maxLen); if(n == 0) r->eof = true; return n;
-    }
-    while(!r->eof && !r->err) {
-        if(r->chunkRem > 0) {
-            u32 w = r->chunkRem < maxLen ? (u32)r->chunkRem : maxLen;
-            int n = br_raw(r, dst, w);
-            if(n > 0) { r->chunkRem -= (u64)n; if(!r->chunkRem) r->chunkCrlf = true; return n; }
-            r->err = true; return -1;
-        }
-        if(r->chunkCrlf) { u8 ch = 0; while(br_byte(r, &ch)) if(ch == '\n') break; if(r->err) return -1; r->chunkCrlf = false; }
-        u64 sz = 0; bool got = false, ext = false; u8 ch = 0;
-        while(br_byte(r, &ch)) {
-            if(ch == '\n') break;
-            if(ch == '\r') continue;
-            if(ch == ';') { ext = true; continue; }
-            if(!ext) {
-                int hv = (ch>='0'&&ch<='9') ? ch-'0' : (ch>='a'&&ch<='f') ? 10+ch-'a' : (ch>='A'&&ch<='F') ? 10+ch-'A' : -1;
-                if(hv >= 0) { sz = (sz << 4) | (u64)hv; got = true; }
-            }
-        }
-        if(r->err || !got) { r->err = true; return -1; }
-        if(!sz) { int ll = 0; while(br_byte(r, &ch)) { if(ch=='\n') { if(!ll) break; ll=0; } else if(ch!='\r') ll++; } r->eof = true; return 0; }
-        r->chunkRem = sz;
-    }
-    return r->err ? -1 : 0;
-}
 static void handle_client(ls_ctx_t* c, int sock) {
     te_configure_client_socket(sock);
     char hdr[4096]; int hdrLen = 0; char* bodyStart = NULL; u64 t0 = osGetTime();
@@ -210,20 +104,18 @@ static void handle_client(ls_ctx_t* c, int sock) {
     int hdrBytes = (int)(bodyStart - hdr) + 4;
     char method[16] = {0}, path[512] = {0};
     sscanf(hdr, "%15s %511s", method, path);
-    u64 contentLen = 0; bool hasCL = hdr_cl(hdr, &contentLen), isChunked = hdr_chunked(hdr);
+    u64 contentLen = 0; bool hasCL = http_hdr_get_content_length(hdr, bodyStart, &contentLen), isChunked = http_hdr_is_chunked(hdr, bodyStart);
 
     int rxCap = (int)settings_get_ls_rx_buf_bytes();
     u8* rxBuf = (u8*)malloc((size_t)rxCap);
     if(!rxBuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); close(sock); return; }
 
-    br_t br = {0};
-    br.sock = sock; br.running = &c->running; br.cancel = &c->cancelTransfer; br.preBuf = (const u8*)(hdr + hdrBytes);
-    br.preLen = hdrLen - hdrBytes; br.rxBuf = rxBuf; br.rxCap = rxCap;
-    br.isChunked = isChunked; br.hasCL = hasCL; br.contentRem = contentLen;
+    http_stream_t br;
+    http_stream_init(&br, sock, &c->running, &c->cancelTransfer, (const u8*)(hdr + hdrBytes), hdrLen - hdrBytes, rxBuf, rxCap, isChunked, hasCL, contentLen);
 
     const char* infoJson = "{\"alias\":\"Nintendo 3DS (3DSDrop)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-3dsdrop-001\",\"port\":53317,\"protocol\":\"http\",\"download\":false}";
     if(strncmp(path, "/api/localsend/v2/info", 22)==0 || strncmp(path, "/api/localsend/v2/register", 26)==0) {
-        u8 drain[512]; while((hasCL || isChunked) && !br.eof && !br.err && c->running) { if(br_read(&br, drain, sizeof(drain)) <= 0) break; }
+        u8 drain[512]; while((hasCL || isChunked) && !br.eof && !br.err && c->running) { if(http_stream_read(&br, drain, sizeof(drain)) <= 0) break; }
         send_resp(sock, 200, "OK", "application/json", infoJson); free(rxBuf); close(sock); return;
     }
     if(strncmp(path, "/api/localsend/v2/cancel", 24)==0) {
@@ -233,11 +125,12 @@ static void handle_client(ls_ctx_t* c, int sock) {
         send_resp(sock, 200, "OK", "application/json", "{}"); free(rxBuf); close(sock); return;
     }
     if(strncmp(path, "/api/localsend/v2/prepare-upload", 32)==0) {
+        if(hasCL && contentLen > 256 * 1024) { send_resp(sock, 413, "Payload Too Large", "text/plain", "JSON too large"); free(rxBuf); close(sock); return; }
         size_t cap = hasCL ? (size_t)contentLen + 1 : 65536;
         char* jbuf = (char*)calloc(1, cap);
         if(!jbuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); free(rxBuf); close(sock); return; }
         size_t used = 0;
-        while(used + 1 < cap && c->running) { int n = br_read(&br, (u8*)jbuf + used, (u32)(cap - 1 - used)); if(n > 0) used += (size_t)n; else break; }
+        while(used + 1 < cap && c->running) { int n = http_stream_read(&br, (u8*)jbuf + used, (u32)(cap - 1 - used)); if(n > 0) used += (size_t)n; else break; }
         jbuf[used] = '\0';
         json_error_t jerr; json_t* root = json_loads(jbuf, 0, &jerr); free(jbuf);
         if(!root) { send_resp(sock, 400, "Bad Request", "text/plain", "Invalid JSON"); free(rxBuf); close(sock); return; }
@@ -274,16 +167,14 @@ static void handle_client(ls_ctx_t* c, int sock) {
         u8* initBuf = NULL; u32 initLen = 0; char errDetail[160] = "Transfer failed";
 
         u32 reqBlk = te_get_block_size();
+        u32 initCap = 32 * 1024;
         u64 initRecvTicks = 0;
         if(isCia) {
-            while(reqBlk >= 128 * 1024 && !initBuf) {
-                initBuf = (u8*)memalign(0x1000, reqBlk);
-                if(!initBuf) reqBlk /= 2;
-            }
+            initBuf = (u8*)memalign(0x1000, initCap);
             if(!initBuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); free(rxBuf); close(sock); return; }
-            while(initLen < reqBlk && c->running) {
+            while(initLen < initCap && c->running) {
                 u64 _rk0 = svcGetSystemTick();
-                int r = br_read(&br, initBuf + initLen, reqBlk - initLen);
+                int r = http_stream_read(&br, initBuf + initLen, initCap - initLen);
                 initRecvTicks += (svcGetSystemTick() - _rk0);
                 if(r > 0) initLen += (u32)r; else if(r == 0) break;
                 else { ok = false; snprintf(errDetail, sizeof(errDetail), "Recv CIA hdr failed"); break; }
@@ -309,7 +200,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
             u32 chunkLen = 0; bool hitEof = false;
             while(chunkLen < sessBlk && c->running && !c->cancelTransfer) {
                 u64 _rk0 = svcGetSystemTick();
-                int r = br_read(&br, slotBuf + chunkLen, sessBlk - chunkLen);
+                int r = http_stream_read(&br, slotBuf + chunkLen, sessBlk - chunkLen);
                 c->tele.recvTicks += (svcGetSystemTick() - _rk0);
                 if(r > 0) chunkLen += (u32)r; else if(r == 0) { hitEof = true; break; }
                 else { ok = false; bool peerStop = (!c->cancelTransfer && (errno == ECONNRESET || errno == EPIPE || errno == ECONNABORTED)); snprintf(errDetail, sizeof(errDetail), c->cancelTransfer ? "已取消" : (peerStop ? "对方已取消传输" : "读取错误 %d"), errno); break; }
@@ -406,6 +297,7 @@ static void worker_fn(void* arg) {
 
 void localsend_srv_run(const char* ipStr) {
     ls_ctx_t* c = (ls_ctx_t*)calloc(1, sizeof(ls_ctx_t)); if(!c) return;
+    net_log_init(&c->log);
     c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1;
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 LocalSend 发送...");
@@ -454,59 +346,24 @@ void localsend_srv_run(const char* ipStr) {
             else if(down & KEY_SELECT) { settings_menu_run(); needDraw = true; botSync = 2; }
         }
         u64 nowMs = osGetTime();
-        if(c->logSeq != prevLog) botSync = 2;
+        if(c->log.seq != prevLog) botSync = 2;
         if(botSync > 0) needDraw = true;
-        if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
+        if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
         if(needDraw) {
             u64 _dk0 = svcGetSystemTick();
             needDraw = false; lastDraw = nowMs;
-            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->logSeq;
+            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->log.seq;
             snprintf(prevF, sizeof(prevF), "%s", c->tele.currentFile);
             snprintf(prevSt, sizeof(prevSt), "%s", c->tele.statusText);
             snprintf(prevId, sizeof(prevId), "%s", c->idleStatus);
-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "LocalSend 接收器"); fb_draw_topbar_status();
-            u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
-            char t[1024];
-            snprintf(t, sizeof(t),
-                "地址: %s:%d   目录: %s\n"
-                "状态: %s   [CIA:%s]\n"
-                "文件: %s\n"
-                "进度: %.2f / %.2f MiB (%.1f%%)\n"
-                "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
-                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
-                "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
-                c->ipStr, LS_PORT, c->saveDir,
-                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存",
-                c->tele.currentFile[0] ? c->tele.currentFile : "-",
-                c->tele.processed/1048576.0, c->tele.total/1048576.0,
-                c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
-                c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
-                ((c->tele.active && c->startMs > 0 && osGetTime() >= c->startMs) ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
-                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
-                (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
-                _hu / 1048576.0, _hf / 1048576.0);
-            int _ty = font12_draw_text(GFX_TOP, 12, 32, 376, RGB8(230, 236, 245), t);
-            if(g_settings.netPerfDebug) {
-                char _pl[128];
-                snprintf(_pl, sizeof(_pl), "打点: 收%.2fs 写%.2fs 等%.2fs 刷%.2fs",
-                    (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
-                    (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
-                    (double)c->tele.waitTicks / (double)SYSCLOCK_ARM11,
-                    (double)c->tele.drawTicks / (double)SYSCLOCK_ARM11);
-                font12_draw_text(GFX_TOP, 12, _ty + 2, 376, RGB8(147, 197, 253), _pl);
-            }
-            fb_draw_progress(GFX_TOP, 12, 204, 376, 20, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
-
+            char l1[320], l2[256];
+            snprintf(l1, sizeof(l1), "地址: %s:%d   目录: %s", c->ipStr, LS_PORT, c->saveDir);
+            snprintf(l2, sizeof(l2), "状态: %s   [CIA:%s]", c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存");
+            net_ui_draw_top("LocalSend 接收器", RGB8(32, 82, 136), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
             if(botSync > 0) {
-            botSync--;
-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
-            font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(140, 190, 255), "操作日志:");
-            int ly = 32;
-            for(int i = 0; i < c->logCnt && ly < 192; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
-            font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
+                botSync--;
+                net_ui_draw_bottom(&c->log, RGB8(140, 190, 255), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
             }
             gfxFlushBuffers();
             gfxSwapBuffers();

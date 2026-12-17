@@ -24,7 +24,7 @@ void sound_init(void) {
     if(s_ready || R_FAILED(ndspInit())) return;
     s_okBuf = (s16*)linearAlloc(SND_OK_LEN * sizeof(s16));
     s_errBuf = (s16*)linearAlloc(SND_ERR_LEN * sizeof(s16));
-    if(!s_okBuf || !s_errBuf) { sound_exit(); return; }
+    if(!s_okBuf || !s_errBuf) { sound_exit(); ndspExit(); return; }
     fill_tone(s_okBuf, SND_OK_N1, 880.0f, 0.45f);
     fill_tone(s_okBuf + SND_OK_N1, SND_OK_N2, 1318.5f, 0.45f);
     fill_tone(s_errBuf, SND_ERR_LEN, 330.0f, 0.50f);

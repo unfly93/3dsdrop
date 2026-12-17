@@ -67,36 +67,10 @@ static Result cb_del_file(FS_Archive arch, const char* path) {
 }
 
 static Result cb_del_dir_rec(FS_Archive arch, const char* dirPath) {
-    u16 u16b[512]; FS_Path fsp; Handle dh = 0;
+    u16 u16b[512]; FS_Path fsp;
     Result r = cb_make_u16_path(&fsp, u16b, 512, dirPath);
     if(R_FAILED(r)) return r;
-    r = FSUSER_OpenDirectory(&dh, arch, fsp);
-    if(R_FAILED(r)) return r;
-
-    FS_DirectoryEntry ents[8]; u32 cnt = 0;
-    while(R_SUCCEEDED(FSDIR_Read(dh, &cnt, 8, ents)) && cnt > 0) {
-        for(u32 i = 0; i < cnt; i++) {
-            char nm[256] = {0};
-            ssize_t l = utf16_to_utf8((uint8_t*)nm, ents[i].name, sizeof(nm) - 1);
-            if(l <= 0) continue;
-            nm[l] = '\0';
-            if(strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
-            char child[600];
-            cb_join_path(child, sizeof(child), dirPath, nm);
-            Result sub = (ents[i].attributes & FS_ATTRIBUTE_DIRECTORY)
-                ? cb_del_dir_rec(arch, child)
-                : cb_del_file(arch, child);
-            if(R_FAILED(sub)) {
-                FSDIR_Close(dh);
-                return sub;
-            }
-        }
-    }
-    FSDIR_Close(dh);
-
-    r = cb_make_u16_path(&fsp, u16b, 512, dirPath);
-    if(R_FAILED(r)) return r;
-    return FSUSER_DeleteDirectory(arch, fsp);
+    return FSUSER_DeleteDirectoryRecursively(arch, fsp);
 }
 
 static int cb_cmp(const void* a, const void* b) {
@@ -115,7 +89,7 @@ static Result cb_scan_ex(cb_ctx_t* c, int keepCur) {
     cb_entry_t* tmp = (cb_entry_t*)malloc(sizeof(cb_entry_t) * CB_MAX_ENTRIES);
     if(!tmp) {
         FSDIR_Close(dh);
-        return false;
+        return -1;
     }
     int nCnt = 0;
     FS_DirectoryEntry ents[8]; u32 cnt = 0;
@@ -352,8 +326,10 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     bool reqDbl = (g_settings.localDblBuf != 0);
     int reqPfSlotIdx = (g_settings.localPrefetchSlots < CFG_PF_SLOT_COUNT) ? g_settings.localPrefetchSlots : CFG_PF_SLOT_1;
     int reqPfSlots = (int)g_cfgPrefetchSlots[reqPfSlotIdx];
-    int reqBufCnt = reqDbl ? (1 + reqPfSlots) : 1;
     bool reqPrefetch = (g_settings.localPrefetch == CFG_PF_CORE2);
+    bool canPrefetch = reqPrefetch && isN3ds;
+    if(reqPrefetch && !isN3ds) fb_report_add(&rep, "预读:Old3DS无核2->同步");
+    int reqBufCnt = (reqDbl && canPrefetch) ? (1 + reqPfSlots) : 1;
     int fsPrioIdx = (g_settings.localFsPrioIdx < CFG_FS_PRIO_COUNT) ? g_settings.localFsPrioIdx : 0;
     /* 线程优先级固定默认 0x18 */
     int refIdx = (g_settings.localRefreshIdx < CFG_REF_COUNT) ? g_settings.localRefreshIdx : CFG_REF_1S;
@@ -410,11 +386,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     u32 allocBytes = blkSz * (u32)actualBufCnt;
 
     /* 预读线程判定：Old 3DS 无核 2 强制退回同步 */
-    bool usePfThread = false;
-    if(reqPrefetch && actualBufCnt >= 2) {
-        if(isN3ds) usePfThread = true;
-        else fb_report_add(&rep, "预读:Old3DS无核2->同步");
-    }
+    bool usePfThread = (canPrefetch && actualBufCnt >= 2);
 
     /* 安装期间禁止休眠 + 应用共享 FS 优先级与线程优先级 */
     aptSetSleepAllowed(false);
@@ -612,6 +584,8 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                     totalMs / 1000.0, sdS, amS, waitS, drawS);
                 cb_log(c, pmsg);
             }
+        } else if(!err[0]) {
+            snprintf(err, errSz, "首块读取失败 0x%08lX", (unsigned long)rFirst);
         }
     } else {
         snprintf(err, errSz, "打开文件失败");

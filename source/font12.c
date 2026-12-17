@@ -48,7 +48,6 @@ static inline void put_px(u8* fb, int sw, int x, int y, u8 b, u8 g, u8 r) {
 
 void fb_fill_rect(gfxScreen_t scr, int x, int y, int w, int h, u32 col) {
     if(w <= 0 || h <= 0) return;
-    if(w <= 0 || h <= 0) return;
     int sw = (scr == GFX_TOP) ? 400 : 320;
     u8* fb = gfxGetFramebuffer(scr, GFX_LEFT, NULL, NULL);
     if(!fb) return;
@@ -106,6 +105,10 @@ static u32 next_utf8(const char** p) {
         *p = (const char*)(s + 2);
         return ((c & 0x0F) << 12) | ((s[0] & 0x3F) << 6) | (s[1] & 0x3F);
     }
+    if((c & 0xF8) == 0xF0 && (s[0] & 0xC0) == 0x80 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
+        *p = (const char*)(s + 3);
+        return 0xFFFD;
+    }
     *p = (const char*)s;
     return 0xFFFD;
 }
@@ -113,7 +116,6 @@ static u32 next_utf8(const char** p) {
 int font12_draw_text(gfxScreen_t scr, int x, int y, int maxW, u32 col, const char* utf8) {
     if(!utf8) return y;
     int sw = (scr == GFX_TOP) ? 400 : 320;
-    if(x < 0) x = 0;
     if(x < 0) x = 0;
     if(maxW <= 0 || x + maxW > sw) maxW = sw - x;
     u8* fb = gfxGetFramebuffer(scr, GFX_LEFT, NULL, NULL);

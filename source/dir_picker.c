@@ -93,7 +93,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
     dp_load_all(dirs, &dirCount, curDir, curDirSz, &presetIdx);
 
     int cur = (presetIdx >= 0 && presetIdx < dirCount) ? presetIdx : 0;
-    bool dirty = true, changed = false;
+    int dirty = 2; bool changed = false;
 
     gfxSetDoubleBuffering(GFX_TOP, true);
     gfxSetDoubleBuffering(GFX_BOTTOM, true);
@@ -105,8 +105,8 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             dp_save_all(dirs, dirCount, curDir);
             break;
         }
-        if(d & KEY_UP)   { cur = (cur - 1 + dirCount) % dirCount; dirty = true; }
-        if(d & KEY_DOWN) { cur = (cur + 1) % dirCount; dirty = true; }
+        if(d & KEY_UP)   { cur = (cur - 1 + dirCount) % dirCount; dirty = 2; }
+        if(d & KEY_DOWN) { cur = (cur + 1) % dirCount; dirty = 2; }
         if((d & KEY_L) && cur > 0) {
             char tmp[256];
             memcpy(tmp, dirs[cur], 256);
@@ -116,7 +116,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             else if(presetIdx == cur - 1) presetIdx = cur;
             cur--;
             dp_save_all(dirs, dirCount, curDir);
-            dirty = true;
+            dirty = 2;
         }
         if((d & KEY_R) && cur + 1 < dirCount) {
             char tmp[256];
@@ -127,7 +127,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             else if(presetIdx == cur + 1) presetIdx = cur;
             cur++;
             dp_save_all(dirs, dirCount, curDir);
-            dirty = true;
+            dirty = 2;
         }
         if(d & KEY_A) {
             presetIdx = cur;
@@ -149,21 +149,22 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
                 cur = dirCount++;
                 dp_save_all(dirs, dirCount, curDir);
             }
-            dirty = true;
+            dirty = 2;
         }
         if((d & KEY_Y) && dirCount > 1) {
             for(int i = cur; i + 1 < dirCount; i++) memcpy(dirs[i], dirs[i + 1], 256);
             dirCount--;
+            if(cur < presetIdx) presetIdx--;
             if(cur >= dirCount) cur = dirCount - 1;
             if(presetIdx >= dirCount) presetIdx = dirCount - 1;
             snprintf(curDir, curDirSz, "%s", dirs[presetIdx]);
             dp_save_all(dirs, dirCount, curDir);
             changed = true;
-            dirty = true;
+            dirty = 2;
         }
 
-        if(dirty) {
-            dirty = false;
+        if(dirty > 0) {
+            dirty--;
             fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
             fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
             char hd[64];

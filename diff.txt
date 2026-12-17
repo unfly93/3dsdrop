@@ -1,0 +1,3039 @@
+diff --git a/Makefile b/Makefile
+index ada7cec..e69548e 100644
+--- a/Makefile
++++ b/Makefile
+@@ -1,14 +1,14 @@
+ export DEVKITPRO ?= /opt/devkitpro
+ export DEVKITARM ?= $(DEVKITPRO)/devkitARM
+ 
+-TARGET := localsend3ds-lite
++TARGET := 3dsdrop
+ BUILD := build
+ OUTPUT := output
+ SOURCES := source
+ ROMFS := romfs
+ 
+-APP_TITLE := LocalSend 3DS Lite
+-APP_DESC := LocalSend & NSA Web Receiver
++APP_TITLE := 3DSDrop
++APP_DESC := All-in-One 3DS Transfer & CIA Installer
+ APP_AUTHOR := unfly93
+ 
+ include $(DEVKITARM)/3ds_rules
+@@ -26,7 +26,7 @@ CFILES := $(wildcard $(SOURCES)/*.c)
+ OFILES := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
+ 
+ ICON_SRC := $(firstword $(wildcard $(ROMFS)/icon.png $(LIBCTRU)/default_icon.png /home/repos/FBI-cia-bridge/icon.png /home/repos/NSA/icon.png))
+-RSF_FILE := $(BUILD)/app.rsf
++RSF_FILE := app.rsf
+ BANNERTOOL := $(shell command -v bannertool 2>/dev/null || find /home/repos /opt/devkitpro -name bannertool -type f 2>/dev/null | head -n 1)
+ MAKEROM  := $(shell command -v makerom 2>/dev/null || find /home/repos /opt/devkitpro -name makerom -type f 2>/dev/null | head -n 1)
+ 
+diff --git a/app.rsf b/app.rsf
+index 2b7b4b9..488920e 100644
+--- a/app.rsf
++++ b/app.rsf
+@@ -1,7 +1,7 @@
+ # The template of the CIAs NSA makes from a .3dsx (source/fbi/homeicon.c): buildtools' template.rsf with a RomFS
+ # (the .3dsx's own replaces it) and 124 MB on a New 3DS, the memory a .3dsx gets from the Homebrew Launcher there.
+ BasicInfo:
+-  Title                   : "LocalSend 3DS Lite"
++  Title                   : 3DSDrop
+   ProductCode             : "CTR-P-LSL3"
+   Logo                    : Homebrew
+ 
+@@ -87,6 +87,9 @@ AccessControlInfo:
+   SpecialMemoryArrange          : true
+ 
+   # New3DS Exclusive Process Settings
++  SystemModeExt                 : 124MB
++  CpuSpeed                      : 804MHz
++  EnableL2Cache                 : true
+   CanAccessCore2                : true 
+ 
+   # Virtual Address Mappings
+diff --git a/apply_decouple_block.py b/apply_decouple_block.py
+index d559298..064d2dd 100644
+--- a/apply_decouple_block.py
++++ b/apply_decouple_block.py
+@@ -1,976 +1,139 @@
+ #!/usr/bin/env python3
+ # -*- coding: utf-8 -*-
+ """
+-LocalSend 3DS Lite - v5 更新脚本：
+-1. soc 缓冲池恢复 1M/2M/3M/4M；本地单块去 4M/8M (128K~2M)；预读槽位去 3/4槽 (1~2槽)
+-2. 设置界面按 A 保存不退出，留在菜单内继续调，按 B/SELECT 返回
+-3. 目录选单解耦为 source/dir_picker.h + source/dir_picker.c
+-4. LocalSend 与 CIA Bridge 共用目录选单：[X] 选目录，[Y] 切 CIA 安装/仅保存模式
++LocalSend 3DS Lite - v6 修复补丁：
++1. transfer_engine.c 槽位分配失败时先降单块再保底槽位，并与实际生效块大小对齐
++2. 清理 bridge_srv.c 冗余 _zInK 变量及 localsend_srv.c 冗余 LS_DIRS/LS_DIR_CNT 常量
+ 用法:
+     cd /home/repos/localsend3ds-lite
+-    python3 apply_tune_v5.py
++    python3 apply_fix_v6.py
+     make
+ """
+ 
+ from pathlib import Path
+-import re
+ import sys
+ 
+ ROOT = Path(__file__).resolve().parent
+ SRC = ROOT / "source"
+ 
+-DIR_PICKER_H = r'''#ifndef DIR_PICKER_H
+-#define DIR_PICKER_H
+ 
+-#include <stdbool.h>
+-#include <stddef.h>
+-
+-/* 读取当前默认保存目录（无配置时回落到 sdmc:/LocalSend） */
+-void dir_picker_load_current(char* outDir, size_t outSz);
+-
+-/* 打开统一的目录管理/选择界面，用户按 A 确认选择时更新 outDir 并返回 true */
+-bool dir_picker_run(char* curDir, size_t curDirSz);
+-
+-#endif
+-'''
+-
+-DIR_PICKER_C = r'''#include "dir_picker.h"
+-#include "font12.h"
+-#include <3ds.h>
+-#include <stdio.h>
+-#include <string.h>
+-#include <sys/stat.h>
+-
+-#define DP_CFG_PATH  "sdmc:/3ds/localsend3ds_dir.txt"
+-#define DP_DIRS_FILE "sdmc:/3ds/localsend3ds_dirs.txt"
+-#define DP_MAX_DIRS  16
+-
+-static const char* const DP_DEFAULTS[] = {
+-    "sdmc:/LocalSend", "sdmc:/", "sdmc:/3ds", "sdmc:/roms", "sdmc:/luma/titles"
+-};
+-#define DP_DEFAULT_CNT ((int)(sizeof(DP_DEFAULTS) / sizeof(DP_DEFAULTS[0])))
+-
+-static void dp_norm(char* d, size_t sz) {
+-    if(!d || sz < 8) return;
+-    if(!d[0]) { snprintf(d, sz, "sdmc:/LocalSend"); return; }
+-    if(strncmp(d, "sdmc:/", 6) != 0) {
+-        char t[256];
+-        snprintf(t, sizeof(t), d[0] == '/' ? "sdmc:%s" : "sdmc:/%s", d);
+-        snprintf(d, sz, "%s", t);
+-    }
+-    size_t l = strlen(d);
+-    while(l > 6 && d[l - 1] == '/') d[--l] = '\0';
+-}
+-
+-static void dp_save_cur(const char* d) {
+-    mkdir("sdmc:/3ds", 0777);
+-    FILE* fp = fopen(DP_CFG_PATH, "w");
+-    if(fp) { fprintf(fp, "%s\n", d); fclose(fp); }
+-}
+-
+-static void dp_save_all(char dirs[DP_MAX_DIRS][256], int cnt, const char* curDir) {
+-    mkdir("sdmc:/3ds", 0777);
+-    FILE* fp = fopen(DP_DIRS_FILE, "w");
+-    if(fp) {
+-        for(int i = 0; i < cnt; i++) fprintf(fp, "%s\n", dirs[i]);
+-        fclose(fp);
+-    }
+-    dp_save_cur(curDir);
+-}
+-
+-static void dp_load_all(char dirs[DP_MAX_DIRS][256], int* outCnt, char* curDir, size_t curDirSz, int* outIdx) {
+-    int cnt = 0;
+-    FILE* fp = fopen(DP_DIRS_FILE, "r");
+-    if(fp) {
+-        char line[256];
+-        while(cnt < DP_MAX_DIRS && fgets(line, sizeof(line), fp)) {
+-            char* nl = strpbrk(line, "\r\n"); if(nl) *nl = '\0';
+-            if(!line[0]) continue;
+-            dp_norm(line, sizeof(line));
+-            snprintf(dirs[cnt++], 256, "%s", line);
+-        }
+-        fclose(fp);
+-    }
+-    if(cnt == 0) {
+-        for(int i = 0; i < DP_DEFAULT_CNT && cnt < DP_MAX_DIRS; i++) {
+-            snprintf(dirs[cnt++], 256, "%s", DP_DEFAULTS[i]);
+-        }
+-    }
+-    int idx = 0;
+-    snprintf(curDir, curDirSz, "%s", dirs[0]);
+-    FILE* cf = fopen(DP_CFG_PATH, "r");
+-    if(cf) {
+-        char cur[256] = {0};
+-        if(fgets(cur, sizeof(cur), cf)) {
+-            char* nl = strpbrk(cur, "\r\n"); if(nl) *nl = '\0';
+-            if(cur[0]) {
+-                dp_norm(cur, sizeof(cur));
+-                snprintf(curDir, curDirSz, "%s", cur);
+-                for(int i = 0; i < cnt; i++) {
+-                    if(strcmp(dirs[i], cur) == 0) { idx = i; break; }
+-                }
++def patch_transfer_engine():
++    p = SRC / "transfer_engine.c"
++    t = p.read_text(encoding="utf-8")
++
++    old_fallback = """        bool sawMemFail = false, sawThFail = false;
++        for(int si = (int)slotIdx; si >= CFG_NSLOT_2; si--) {
++            u32 slots = g_cfgNetSlotCounts[si];
++            s->storage = (u8*)memalign(0x1000, (size_t)slots * s->blockSize);
++            if(!s->storage) { sawMemFail = true; continue; }
++            s->slotCount = slots;
++            s->writerThread = threadCreate(writer_thread_fn, s, 0x10000, 0x20, 0, false);
++            if(s->writerThread) {
++                s->asyncEnabled = true;
++                if(tele) tele->queueSlots = slots;
++                break;
+             }
++            sawThFail = true;
++            free(s->storage); s->storage = NULL; s->slotCount = 0;
+         }
+-        fclose(cf);
+-    }
+-    *outCnt = cnt;
+-    *outIdx = idx;
+-}
+-
+-void dir_picker_load_current(char* outDir, size_t outSz) {
+-    char dirs[DP_MAX_DIRS][256];
+-    int cnt = 0, idx = 0;
+-    dp_load_all(dirs, &cnt, outDir, outSz, &idx);
+-}
+-
+-bool dir_picker_run(char* curDir, size_t curDirSz) {
+-    char dirs[DP_MAX_DIRS][256];
+-    int dirCount = 0, presetIdx = 0;
+-    dp_load_all(dirs, &dirCount, curDir, curDirSz, &presetIdx);
+ 
+-    int cur = (presetIdx >= 0 && presetIdx < dirCount) ? presetIdx : 0;
+-    bool dirty = true, changed = false;
+-
+-    gfxSetDoubleBuffering(GFX_TOP, true);
+-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+-
+-    while(aptMainLoop()) {
+-        hidScanInput();
+-        u32 d = hidKeysDown();
+-        if(d & KEY_B) {
+-            dp_save_all(dirs, dirCount, curDir);
+-            break;
+-        }
+-        if(d & KEY_UP)   { cur = (cur - 1 + dirCount) % dirCount; dirty = true; }
+-        if(d & KEY_DOWN) { cur = (cur + 1) % dirCount; dirty = true; }
+-        if((d & KEY_L) && cur > 0) {
+-            char tmp[256];
+-            memcpy(tmp, dirs[cur], 256);
+-            memcpy(dirs[cur], dirs[cur - 1], 256);
+-            memcpy(dirs[cur - 1], tmp, 256);
+-            if(presetIdx == cur) presetIdx = cur - 1;
+-            else if(presetIdx == cur - 1) presetIdx = cur;
+-            cur--;
+-            dp_save_all(dirs, dirCount, curDir);
+-            dirty = true;
+-        }
+-        if((d & KEY_R) && cur + 1 < dirCount) {
+-            char tmp[256];
+-            memcpy(tmp, dirs[cur], 256);
+-            memcpy(dirs[cur], dirs[cur + 1], 256);
+-            memcpy(dirs[cur + 1], tmp, 256);
+-            if(presetIdx == cur) presetIdx = cur + 1;
+-            else if(presetIdx == cur + 1) presetIdx = cur;
+-            cur++;
+-            dp_save_all(dirs, dirCount, curDir);
+-            dirty = true;
+-        }
+-        if(d & KEY_A) {
+-            presetIdx = cur;
+-            snprintf(curDir, curDirSz, "%s", dirs[cur]);
+-            dp_save_all(dirs, dirCount, curDir);
+-            changed = true;
+-            break;
+-        }
+-        if((d & KEY_X) && dirCount < DP_MAX_DIRS) {
+-            SwkbdState swkbd;
+-            char buf[256] = {0};
+-            swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+-            swkbdSetHintText(&swkbd, "输入新目录 (如 sdmc:/roms)");
+-            swkbdSetInitialText(&swkbd, "sdmc:/");
+-            swkbdSetValidation(&swkbd, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+-            if(swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_CONFIRM && buf[0]) {
+-                dp_norm(buf, sizeof(buf));
+-                snprintf(dirs[dirCount], 256, "%s", buf);
+-                cur = dirCount++;
+-                dp_save_all(dirs, dirCount, curDir);
++        if(s->asyncEnabled) {
++            if(s->slotCount < reqSlots) {
++                fb_report_add(&rep, "槽位:%lu->%lu(%s)",
++                    (unsigned long)reqSlots, (unsigned long)s->slotCount,
++                    (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
+             }
+-            dirty = true;
+-        }
+-        if((d & KEY_Y) && dirCount > 1) {
+-            for(int i = cur; i + 1 < dirCount; i++) memcpy(dirs[i], dirs[i + 1], 256);
+-            dirCount--;
+-            if(cur >= dirCount) cur = dirCount - 1;
+-            if(presetIdx >= dirCount) presetIdx = dirCount - 1;
+-            snprintf(curDir, curDirSz, "%s", dirs[presetIdx]);
+-            dp_save_all(dirs, dirCount, curDir);
+-            changed = true;
+-            dirty = true;
+-        }
+-
+-        if(dirty) {
+-            dirty = false;
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
+-            char hd[64];
+-            snprintf(hd, sizeof(hd), "自定义目录列表 (%d/%d)", dirCount, DP_MAX_DIRS);
+-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), hd);
+-            fb_draw_topbar_status();
+-
+-            int topIdx = cur >= 10 ? cur - 9 : 0;
+-            for(int i = topIdx; i < dirCount && i < topIdx + 10; i++) {
+-                int y = 30 + (i - topIdx) * 20;
+-                if(i == cur) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 99, 235));
+-                char line[280];
+-                snprintf(line, sizeof(line), "%s%d. %s", (i == presetIdx) ? "* " : "  ", i + 1, dirs[i]);
+-                font12_draw_text(GFX_TOP, 12, y, 376, i == cur ? RGB8(255,255,255) : RGB8(220,230,242), line);
++        } else {
++            /* 16/8/4/2 全失败 -> 逐级回落到 0槽(直通) */
++            if(!alloc_direct_block(s, &rep)) {
++                snprintf(errOut, errSize, "Slot OOM (0槽128K失败)");
++                te_session_end(s, false, totalSize, errOut, errSize);
++                return false;
+             }
+-
+-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
+-            font12_draw_text(GFX_BOTTOM, 14, 24, 292, RGB8(140, 190, 255), "目录列表操作:");
+-            font12_draw_text(GFX_BOTTOM, 14, 52, 292, RGB8(230, 236, 245),
+-                "[上/下] 选择目录\n"
+-                "[A] 设为当前保存目录\n"
+-                "[X] 添加新目录\n"
+-                "[Y] 删除选中目录\n"
+-                "[L / R] 上移 / 下移顺序\n"
+-                "[B] 保存并返回");
+-            gfxFlushBuffers();
+-            gfxSwapBuffers();
+-        }
+-        gspWaitForVBlank();
+-    }
+-    return changed;
+-}
+-'''
+-
+-SETTINGS_H = r'''#ifndef SETTINGS_H
+-#define SETTINGS_H
+-
+-#include <3ds.h>
+-#include <stdbool.h>
+-#include <stddef.h>
+-
+-#define CFG_FILE_PATH "sdmc:/3ds/localsend3ds_cfg.txt"
+-
+-#ifndef SYSCLOCK_ARM11
+-#define SYSCLOCK_ARM11 268111856ULL
+-#endif
+-
+-/* ================= 枚举与档位数量（与档位数组一一对应） ================= */
+-
+-/* 本地单块缓冲 (5档): 0:128K / 1:256K / 2:512K / 3:1M / 4:2M */
+-enum {
+-    CFG_LBLK_128K = 0,
+-    CFG_LBLK_256K = 1,
+-    CFG_LBLK_512K = 2,
+-    CFG_LBLK_1M   = 3,
+-    CFG_LBLK_2M   = 4,
+-    CFG_LBLK_COUNT
+-};
+-
+-/* 本地预读线程 (2项): 0:关(同步读) / 1:开(New3DS后台核2) */
+-enum {
+-    CFG_PF_OFF   = 0,
+-    CFG_PF_CORE2 = 1,
+-    CFG_PF_COUNT
+-};
+-
+-/* 本地预读提前量槽位数 (2档): 0:1槽 / 1:2槽 */
+-enum {
+-    CFG_PF_SLOT_1 = 0,
+-    CFG_PF_SLOT_2 = 1,
+-    CFG_PF_SLOT_COUNT
+-};
+-
+-/*
+- * 归档 / 全局 FS / 单文件句柄共享优先级 (4档)
+- * 0 = 默认/不干预（不修改系统默认优先级）
+- * 1..3 = 逐步提高 FS 优先级（3DS FS 接口中负数偏移越小优先级越高：-8 / -16 / -24）
+- */
+-enum {
+-    CFG_FS_PRIO_DEFAULT = 0,
+-    CFG_FS_PRIO_MOD     = 1,
+-    CFG_FS_PRIO_HIGH    = 2,
+-    CFG_FS_PRIO_MAX     = 3,
+-    CFG_FS_PRIO_COUNT
+-};
+-
+-/* 本地安装刷新节流 (2档): 0:1s / 1:不刷新 */
+-enum {
+-    CFG_REF_1S  = 0,
+-    CFG_REF_OFF = 1,
+-    CFG_REF_COUNT
+-};
+-
+-/* soc 缓冲池大小 (4档, 重启生效): 0:1M / 1:2M / 2:3M / 3:4M */
+-enum {
+-    CFG_SOC_1M = 0,
+-    CFG_SOC_2M = 1,
+-    CFG_SOC_3M = 2,
+-    CFG_SOC_4M = 3,
+-    CFG_SOC_COUNT
+-};
+-
+-/* Socket 收发缓冲 (2档): 0:16K / 1:32K（移除 64K 避开 soc:u 异常） */
+-enum {
+-    CFG_SOCK_16K = 0,
+-    CFG_SOCK_32K = 1,
+-    CFG_SOCK_COUNT
+-};
+-
+-/* LocalSend 内部接收缓冲 LS_RX_BUF_SIZE (3档): 0:32K / 1:64K / 2:128K */
+-enum {
+-    CFG_LSRX_32K  = 0,
+-    CFG_LSRX_64K  = 1,
+-    CFG_LSRX_128K = 2,
+-    CFG_LSRX_COUNT
+-};
+-
+-/* 网络流转单块大小 (5档): 0:128K / 1:256K / 2:512K / 3:1M / 4:2M */
+-enum {
+-    CFG_NBLK_128K = 0,
+-    CFG_NBLK_256K = 1,
+-    CFG_NBLK_512K = 2,
+-    CFG_NBLK_1M   = 3,
+-    CFG_NBLK_2M   = 4,
+-    CFG_NBLK_COUNT
+-};
+-
+-/* 传输引擎槽位数量 (7档): 0:0槽(直通) / 1:2槽 / 2:4槽 / 3:8槽 / 4:16槽 / 5:24槽 / 6:32槽 */
+-enum {
+-    CFG_NSLOT_0  = 0,
+-    CFG_NSLOT_2  = 1,
+-    CFG_NSLOT_4  = 2,
+-    CFG_NSLOT_8  = 3,
+-    CFG_NSLOT_16 = 4,
+-    CFG_NSLOT_24 = 5,
+-    CFG_NSLOT_32 = 6,
+-    CFG_NSLOT_COUNT
+-};
+-
+-/* 传输引擎合批上限 (5档): 0:关闭 / 1:512K / 2:1M / 3:2M / 4:4M */
+-enum {
+-    CFG_NBATCH_OFF  = 0,
+-    CFG_NBATCH_512K = 1,
+-    CFG_NBATCH_1M   = 2,
+-    CFG_NBATCH_2M   = 3,
+-    CFG_NBATCH_4M   = 4,
+-    CFG_NBATCH_COUNT
+-};
+-
+-/* zlib 输入缓冲 zIn (5档): 0:16K / 1:32K / 2:64K / 3:128K / 4:256K */
+-enum {
+-    CFG_ZIN_16K  = 0,
+-    CFG_ZIN_32K  = 1,
+-    CFG_ZIN_64K  = 2,
+-    CFG_ZIN_128K = 3,
+-    CFG_ZIN_256K = 4,
+-    CFG_ZIN_COUNT
+-};
+-
+-/* ================= 档位数值表 ================= */
+-extern const u32 g_cfgLocalBlkBytes[CFG_LBLK_COUNT];
+-extern const u32 g_cfgPrefetchSlots[CFG_PF_SLOT_COUNT];
+-extern const s32 g_cfgFsPrioVals[CFG_FS_PRIO_COUNT];
+-extern const u32 g_cfgRefreshMs[CFG_REF_COUNT];
+-
+-extern const u32 g_cfgSocBufBytes[CFG_SOC_COUNT];
+-extern const u32 g_cfgSockBufBytes[CFG_SOCK_COUNT];
+-extern const u32 g_cfgLsRxBufBytes[CFG_LSRX_COUNT];
+-extern const u32 g_cfgNetBlkBytes[CFG_NBLK_COUNT];
+-extern const u32 g_cfgNetSlotCounts[CFG_NSLOT_COUNT];
+-extern const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT];
+-extern const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT];
+-
+-/* ================= 全局配置结构体 ================= */
+-typedef struct {
+-    /* 本地块（本地 CIA 安装） */
+-    u8 localPerfDebug;     /* 0:关 / 1:开（调试打点） */
+-    u8 localBlkIdx;        /* 0..4 -> 128K..2M */
+-    u8 localDblBuf;        /* 0:关 / 1:开 */
+-    u8 localPrefetch;      /* 0:关(同步读) / 1:开(New3DS核2) */
+-    u8 localPrefetchSlots; /* 0:1槽 / 1:2槽 */
+-    u8 localFsPrioIdx;     /* 0..3 -> 默认/-8/-16/-24 */
+-    u8 localRefreshIdx;    /* 0:1s / 1:不刷新 */
+-
+-    /* 网络块 */
+-    u8 netPerfDebug;       /* 0:关 / 1:开（网络调试打点） */
+-    u8 netSocBufIdx;       /* 0..3 -> 1M/2M/3M/4M（重启生效） */
+-    u8 netSockBufIdx;      /* 0:16K / 1:32K */
+-    u8 netLsRxBufIdx;      /* 0..2 -> 32K/64K/128K */
+-    u8 netBlkIdx;          /* 0..4 -> 128K..2M */
+-    u8 netSlotsIdx;        /* 0..6 -> 0/2/4/8/16/24/32槽 */
+-    u8 netBatchIdx;        /* 0..4 -> 关闭/512K/1M/2M/4M */
+-    u8 netBridgeZlib;      /* 0:关(直通) / 1:开(zlib) */
+-    u8 netZlibInIdx;       /* 0..4 -> 16K..256K */
+-} app_settings_t;
+-
+-extern app_settings_t g_settings;
+-
+-void settings_fill_defaults(app_settings_t* cfg);
+-void settings_clamp(app_settings_t* cfg);
+-void settings_init(void);
+-bool settings_save(void);
+-u32  settings_get_ls_rx_buf_bytes(void);
+-void settings_get_heap_mem(u32* outUsed, u32* outFree, u32* outTotal);
+-
+-/* 统一设置菜单（SELECT 调出），按 A 保存不退出，按 B/SELECT 返回 */
+-bool settings_menu_run(void);
+-
+-/* ================= 通用无阻塞降级记录与浓缩结束报告 ================= */
+-typedef struct {
+-    bool degraded;
+-    char summary[160];
+-} fb_report_t;
+-
+-void fb_report_reset(fb_report_t* r);
+-void fb_report_add(fb_report_t* r, const char* fmt, ...);
+-bool fb_report_has(const fb_report_t* r);
+-const char* fb_report_text(const fb_report_t* r);
+-
+-#endif
+-'''
+-
+-SETTINGS_C = r'''#include "settings.h"
+-#include "font12.h"
+-#include "sound.h"
+-#include <malloc.h>
+-#include <stdint.h>
+-#include <stdarg.h>
+-#include <stdio.h>
+-#include <stdlib.h>
+-#include <string.h>
+-#include <sys/stat.h>
+-
+-/* ================= 档位数值表（与枚举索引严格一一对应） ================= */
+-const u32 g_cfgLocalBlkBytes[CFG_LBLK_COUNT] = {
+-    128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024
+-};
+-const u32 g_cfgPrefetchSlots[CFG_PF_SLOT_COUNT] = { 1, 2 };
+-/* 0=默认/不干预, 1..3=逐步提高 FS 优先级 */
+-const s32 g_cfgFsPrioVals[CFG_FS_PRIO_COUNT] = { 0, -8, -16, -24 };
+-const u32 g_cfgRefreshMs[CFG_REF_COUNT] = { 1000, 0 };
+-
+-const u32 g_cfgSocBufBytes[CFG_SOC_COUNT] = {
+-    1024 * 1024, 2 * 1024 * 1024, 3 * 1024 * 1024, 4 * 1024 * 1024
+-};
+-const u32 g_cfgSockBufBytes[CFG_SOCK_COUNT] = { 16 * 1024, 32 * 1024 };
+-const u32 g_cfgLsRxBufBytes[CFG_LSRX_COUNT] = { 32 * 1024, 64 * 1024, 128 * 1024 };
+-const u32 g_cfgNetBlkBytes[CFG_NBLK_COUNT] = {
+-    128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024
+-};
+-const u32 g_cfgNetSlotCounts[CFG_NSLOT_COUNT] = { 0, 2, 4, 8, 16, 24, 32 };
+-const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT] = {
+-    0, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024
+-};
+-const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT] = {
+-    16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024, 256 * 1024
+-};
+-
+-/* ================= 显示标签表 ================= */
+-static const char* const s_lblBool[2]                  = { "关", "开" };
+-static const char* const s_lblLocalBlk[CFG_LBLK_COUNT] = { "128K", "256K", "512K", "1M", "2M" };
+-static const char* const s_lblPrefetch[CFG_PF_COUNT]   = { "关(同步读)", "开(后台核2)" };
+-static const char* const s_lblPfSlot[CFG_PF_SLOT_COUNT]= { "1槽", "2槽" };
+-static const char* const s_lblFsPrio[CFG_FS_PRIO_COUNT]= { "默认", "适度(-8)", "较高(-16)", "极限(-24)" };
+-static const char* const s_lblRefresh[CFG_REF_COUNT]   = { "1s", "不刷新" };
+-
+-static const char* const s_lblSocBuf[CFG_SOC_COUNT]    = { "1M", "2M", "3M", "4M" };
+-static const char* const s_lblSockBuf[CFG_SOCK_COUNT]  = { "16K", "32K" };
+-static const char* const s_lblLsRx[CFG_LSRX_COUNT]     = { "32K", "64K", "128K" };
+-static const char* const s_lblNetBlk[CFG_NBLK_COUNT]   = { "128K", "256K", "512K", "1M", "2M" };
+-static const char* const s_lblNetSlots[CFG_NSLOT_COUNT]= { "0槽(直通)", "2槽", "4槽", "8槽", "16槽", "24槽", "32槽" };
+-static const char* const s_lblNetBatch[CFG_NBATCH_COUNT]= { "关闭", "512K", "1M", "2M", "4M" };
+-static const char* const s_lblZlibMode[2]              = { "关(直通)", "开(zlib)" };
+-static const char* const s_lblZlibIn[CFG_ZIN_COUNT]    = { "16K", "32K", "64K", "128K", "256K" };
+-
+-app_settings_t g_settings;
+-
+-extern char* fake_heap_start;
+-extern char* fake_heap_end;
+-
+-u32 settings_get_ls_rx_buf_bytes(void) {
+-    u8 idx = (g_settings.netLsRxBufIdx < CFG_LSRX_COUNT) ? g_settings.netLsRxBufIdx : CFG_LSRX_32K;
+-    return g_cfgLsRxBufBytes[idx];
+-}
+-
+-void settings_get_heap_mem(u32* outUsed, u32* outFree, u32* outTotal) {
+-    struct mallinfo mi = mallinfo();
+-    u32 total = 0;
+-    if(fake_heap_end > fake_heap_start) {
+-        total = (u32)((uintptr_t)fake_heap_end - (uintptr_t)fake_heap_start);
+-    }
+-    u32 used = (u32)mi.uordblks;
+-    if(total == 0) {
+-        used = osGetMemRegionUsed(MEMREGION_APPLICATION);
+-        total = used + osGetMemRegionFree(MEMREGION_APPLICATION);
+-    }
+-    u32 freeB = (total > used) ? (total - used) : 0;
+-    if(outUsed)  *outUsed  = used;
+-    if(outFree)  *outFree  = freeB;
+-    if(outTotal) *outTotal = total;
+-}
+-
+-static bool is_new3ds(void) {
+-    bool n = false;
+-    APT_CheckNew3DS(&n);
+-    return n;
+-}
+-
+-static u8 clamp_u8(int v, int maxExclusive) {
+-    if(v < 0) return 0;
+-    if(v >= maxExclusive) return (u8)(maxExclusive - 1);
+-    return (u8)v;
+-}
+-
+-void settings_fill_defaults(app_settings_t* cfg) {
+-    if(!cfg) return;
+-    bool n3ds = is_new3ds();
+-    memset(cfg, 0, sizeof(*cfg));
+-
+-    cfg->localPerfDebug     = 0;
+-    cfg->localBlkIdx        = CFG_LBLK_1M;
+-    cfg->localDblBuf        = n3ds ? 1 : 0;
+-    cfg->localPrefetch      = n3ds ? CFG_PF_CORE2 : CFG_PF_OFF;
+-    cfg->localPrefetchSlots = CFG_PF_SLOT_1;
+-    cfg->localFsPrioIdx     = CFG_FS_PRIO_HIGH;
+-    cfg->localRefreshIdx    = CFG_REF_1S;
+-
+-    cfg->netPerfDebug       = 0;
+-    cfg->netSocBufIdx       = CFG_SOC_2M;
+-    cfg->netSockBufIdx      = CFG_SOCK_32K;
+-    cfg->netLsRxBufIdx      = CFG_LSRX_32K;
+-    cfg->netBlkIdx          = n3ds ? CFG_NBLK_512K : CFG_NBLK_256K;
+-    cfg->netSlotsIdx        = n3ds ? CFG_NSLOT_8 : CFG_NSLOT_4;
+-    cfg->netBatchIdx        = n3ds ? CFG_NBATCH_1M : CFG_NBATCH_512K;
+-    cfg->netBridgeZlib      = 0;
+-    cfg->netZlibInIdx       = CFG_ZIN_32K;
+-}
+-
+-void settings_clamp(app_settings_t* cfg) {
+-    if(!cfg) return;
+-    cfg->localPerfDebug     = clamp_u8(cfg->localPerfDebug, 2);
+-    cfg->localBlkIdx        = clamp_u8(cfg->localBlkIdx, CFG_LBLK_COUNT);
+-    cfg->localDblBuf        = clamp_u8(cfg->localDblBuf, 2);
+-    cfg->localPrefetch      = clamp_u8(cfg->localPrefetch, CFG_PF_COUNT);
+-    cfg->localPrefetchSlots = clamp_u8(cfg->localPrefetchSlots, CFG_PF_SLOT_COUNT);
+-    cfg->localFsPrioIdx     = clamp_u8(cfg->localFsPrioIdx, CFG_FS_PRIO_COUNT);
+-    cfg->localRefreshIdx    = clamp_u8(cfg->localRefreshIdx, CFG_REF_COUNT);
+-
+-    cfg->netPerfDebug       = clamp_u8(cfg->netPerfDebug, 2);
+-    cfg->netSocBufIdx       = clamp_u8(cfg->netSocBufIdx, CFG_SOC_COUNT);
+-    cfg->netSockBufIdx      = clamp_u8(cfg->netSockBufIdx, CFG_SOCK_COUNT);
+-    cfg->netLsRxBufIdx      = clamp_u8(cfg->netLsRxBufIdx, CFG_LSRX_COUNT);
+-    cfg->netBlkIdx          = clamp_u8(cfg->netBlkIdx, CFG_NBLK_COUNT);
+-    cfg->netSlotsIdx        = clamp_u8(cfg->netSlotsIdx, CFG_NSLOT_COUNT);
+-    cfg->netBatchIdx        = clamp_u8(cfg->netBatchIdx, CFG_NBATCH_COUNT);
+-    cfg->netBridgeZlib      = clamp_u8(cfg->netBridgeZlib, 2);
+-    cfg->netZlibInIdx       = clamp_u8(cfg->netZlibInIdx, CFG_ZIN_COUNT);
+-}
+-
+-void settings_init(void) {
+-    settings_fill_defaults(&g_settings);
+-    FILE* fp = fopen(CFG_FILE_PATH, "r");
+-    if(!fp) return;
+-    char line[128];
+-    while(fgets(line, sizeof(line), fp)) {
+-        char key[64] = {0};
+-        int val = 0;
+-        if(sscanf(line, " %63[^= \t\r\n] = %d", key, &val) != 2) continue;
+-        if(strcmp(key, "localPerfDebug") == 0) g_settings.localPerfDebug = (u8)val;
+-        else if(strcmp(key, "localBlkIdx") == 0) g_settings.localBlkIdx = (u8)val;
+-        else if(strcmp(key, "localDblBuf") == 0) g_settings.localDblBuf = (u8)val;
+-        else if(strcmp(key, "localPrefetch") == 0) g_settings.localPrefetch = (u8)val;
+-        else if(strcmp(key, "localPrefetchSlots") == 0) g_settings.localPrefetchSlots = (u8)val;
+-        else if(strcmp(key, "localFsPrioIdx") == 0) g_settings.localFsPrioIdx = (u8)val;
+-        else if(strcmp(key, "localRefreshIdx") == 0) g_settings.localRefreshIdx = (u8)val;
+-        else if(strcmp(key, "netPerfDebug") == 0) g_settings.netPerfDebug = (u8)val;
+-        else if(strcmp(key, "netSocBufIdx") == 0) g_settings.netSocBufIdx = (u8)val;
+-        else if(strcmp(key, "netSockBufIdx") == 0) g_settings.netSockBufIdx = (u8)val;
+-        else if(strcmp(key, "netLsRxBufIdx") == 0) g_settings.netLsRxBufIdx = (u8)val;
+-        else if(strcmp(key, "netBlkIdx") == 0) g_settings.netBlkIdx = (u8)val;
+-        else if(strcmp(key, "netSlotsIdx") == 0) g_settings.netSlotsIdx = (u8)val;
+-        else if(strcmp(key, "netBatchIdx") == 0) g_settings.netBatchIdx = (u8)val;
+-        else if(strcmp(key, "netBridgeZlib") == 0) g_settings.netBridgeZlib = (u8)val;
+-        else if(strcmp(key, "netZlibInIdx") == 0) g_settings.netZlibInIdx = (u8)val;
+-    }
+-    fclose(fp);
+-    settings_clamp(&g_settings);
+-}
+-
+-bool settings_save(void) {
+-    settings_clamp(&g_settings);
+-    mkdir("sdmc:/3ds", 0777);
+-    FILE* fp = fopen(CFG_FILE_PATH, "w");
+-    if(!fp) return false;
+-    fprintf(fp,
+-        "localPerfDebug=%u\n"
+-        "localBlkIdx=%u\n"
+-        "localDblBuf=%u\n"
+-        "localPrefetch=%u\n"
+-        "localPrefetchSlots=%u\n"
+-        "localFsPrioIdx=%u\n"
+-        "localRefreshIdx=%u\n"
+-        "netPerfDebug=%u\n"
+-        "netSocBufIdx=%u\n"
+-        "netSockBufIdx=%u\n"
+-        "netLsRxBufIdx=%u\n"
+-        "netBlkIdx=%u\n"
+-        "netSlotsIdx=%u\n"
+-        "netBatchIdx=%u\n"
+-        "netBridgeZlib=%u\n"
+-        "netZlibInIdx=%u\n",
+-        g_settings.localPerfDebug,
+-        g_settings.localBlkIdx,
+-        g_settings.localDblBuf,
+-        g_settings.localPrefetch,
+-        g_settings.localPrefetchSlots,
+-        g_settings.localFsPrioIdx,
+-        g_settings.localRefreshIdx,
+-        g_settings.netPerfDebug,
+-        g_settings.netSocBufIdx,
+-        g_settings.netSockBufIdx,
+-        g_settings.netLsRxBufIdx,
+-        g_settings.netBlkIdx,
+-        g_settings.netSlotsIdx,
+-        g_settings.netBatchIdx,
+-        g_settings.netBridgeZlib,
+-        g_settings.netZlibInIdx
+-    );
+-    fclose(fp);
+-    return true;
+-}
+-
+-/* ================= 通用无阻塞降级记录与浓缩报告 ================= */
+-void fb_report_reset(fb_report_t* r) {
+-    if(!r) return;
+-    r->degraded = false;
+-    r->summary[0] = '\0';
+-}
+-
+-void fb_report_add(fb_report_t* r, const char* fmt, ...) {
+-    if(!r || !fmt) return;
+-    char seg[96];
+-    va_list ap;
+-    va_start(ap, fmt);
+-    vsnprintf(seg, sizeof(seg), fmt, ap);
+-    va_end(ap);
+-    if(!seg[0]) return;
+-    r->degraded = true;
+-    size_t cur = strlen(r->summary);
+-    if(cur > 0 && cur + 2 < sizeof(r->summary)) {
+-        snprintf(r->summary + cur, sizeof(r->summary) - cur, "; %s", seg);
+-    } else if(cur == 0) {
+-        snprintf(r->summary, sizeof(r->summary), "%s", seg);
+-    }
+-}
+-
+-bool fb_report_has(const fb_report_t* r) {
+-    return r && r->degraded && r->summary[0] != '\0';
+-}
+-
+-const char* fb_report_text(const fb_report_t* r) {
+-    return (r && r->summary[0]) ? r->summary : "";
+-}
+-
+-/* ================= 统一设置菜单（SELECT 调出，按 A 保存不退出） ================= */
+-typedef struct {
+-    const char* name;
+-    const char* desc;
+-    u8* fieldPtr;
+-    int count;
+-    const char* const* labels;
+-} cfg_item_t;
+-
+-static void draw_slider_bar(int x, int y, int w, int idx, int count, bool active) {
+-    fb_fill_rect(GFX_TOP, x, y, w, 6, RGB8(34, 42, 58));
+-    fb_draw_rect_outline(GFX_TOP, x, y, w, 6, active ? RGB8(147, 197, 253) : RGB8(65, 78, 102));
+-    int fillW = (count <= 1) ? (w - 2) : (((idx + 1) * (w - 2)) / count);
+-    if(fillW < 4) fillW = 4;
+-    fb_fill_rect(GFX_TOP, x + 1, y + 1, fillW, 4, active ? RGB8(52, 199, 89) : RGB8(59, 130, 246));
+-}
+-
+-bool settings_menu_run(void) {
+-    app_settings_t tmp = g_settings;
+-    bool n3ds = is_new3ds();
+-    bool savedAny = false;
+-
+-    cfg_item_t localItems[] = {
+-        { "滴答打点(调试)", "开启后在读SD/写AM/等预读/刷屏打点显示阶段耗时", &tmp.localPerfDebug, 2, s_lblBool },
+-        { "单块缓冲大小", "本地安装单块(128K~2M)，内存不足自动逐级回落", &tmp.localBlkIdx, CFG_LBLK_COUNT, s_lblLocalBlk },
+-        { "双缓冲模式", "开启后分配双缓冲重叠读写，内存吃紧先退单缓冲", &tmp.localDblBuf, 2, s_lblBool },
+-        { "预读线程", "Old3DS建议关(同步读)；New3DS建议开(核2, 0x18)", &tmp.localPrefetch, CFG_PF_COUNT, s_lblPrefetch },
+-        { "预读提前量槽位", "预读队列深度(1槽/2槽)，内存不足时自动降槽", &tmp.localPrefetchSlots, CFG_PF_SLOT_COUNT, s_lblPfSlot },
+-        { "FS 共享优先级", "归档/全局FS/单文件句柄共享：0默认，1~3逐步提权", &tmp.localFsPrioIdx, CFG_FS_PRIO_COUNT, s_lblFsPrio },
+-        { "安装刷新节流", "1s定期刷新；不刷新仅结束/报错/取消时刷(保留B取消)", &tmp.localRefreshIdx, CFG_REF_COUNT, s_lblRefresh },
+-    };
+-    cfg_item_t netItems[] = {
+-        { "滴答打点(调试)", "开启后在收包/写盘/等队列/刷屏打点显示阶段耗时", &tmp.netPerfDebug, 2, s_lblBool },
+-        { "soc 缓冲池", "网络协议栈总池(1M~4M，默认2M)，保存后重启生效", &tmp.netSocBufIdx, CFG_SOC_COUNT, s_lblSocBuf },
+-        { "Socket 收发缓冲", "SO_RCVBUF/SO_SNDBUF(16K/32K，默认32K避开64K坑)", &tmp.netSockBufIdx, CFG_SOCK_COUNT, s_lblSockBuf },
+-        { "LocalSend 接收缓冲", "LocalSend 内部 HTTP 读缓冲 LS_RX_BUF_SIZE(32K~128K)", &tmp.netLsRxBufIdx, CFG_LSRX_COUNT, s_lblLsRx },
+-        { "网络流转单块", "传输引擎单个槽位的数据块大小(128K~2M)", &tmp.netBlkIdx, CFG_NBLK_COUNT, s_lblNetBlk },
+-        { "传输引擎槽位数", "0槽为直通；分配失败按32/24/16/8/4/2/0自动回落", &tmp.netSlotsIdx, CFG_NSLOT_COUNT, s_lblNetSlots },
+-        { "合批写入上限", "合并连续槽位批量写盘上限(关闭/512K~4M)", &tmp.netBatchIdx, CFG_NBATCH_COUNT, s_lblNetBatch },
+-        { "Bridge zlib压缩", "CIA Bridge HTTP压缩开关(需电脑端支持gzip响应)", &tmp.netBridgeZlib, 2, s_lblZlibMode },
+-        { "zlib 输入缓冲", "开启zlib时的zIn解压输入缓冲大小(16K~256K)", &tmp.netZlibInIdx, CFG_ZIN_COUNT, s_lblZlibIn },
+-    };
+-
+-    const int localCnt = (int)(sizeof(localItems) / sizeof(localItems[0]));
+-    const int netCnt   = (int)(sizeof(netItems) / sizeof(netItems[0]));
+-
+-    gfxSetDoubleBuffering(GFX_TOP, true);
+-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+-
+-    int tab = 0; /* 0: 本地块, 1: 网络块 */
+-    int cur = 0;
+-    bool needTop = true, needBot = true;
+-    char statusMsg[80] = "调整后按 [A] 保存，按 [B/SELECT] 返回";
+-
+-    while(aptMainLoop()) {
+-        hidScanInput();
+-        u32 d = hidKeysDown();
+-        cfg_item_t* items = (tab == 0) ? localItems : netItems;
+-        int cnt = (tab == 0) ? localCnt : netCnt;
+-
+-        if(d & (KEY_B | KEY_SELECT)) break;
+-        if(d & (KEY_L | KEY_R)) {
+-            tab = 1 - tab;
+-            cur = 0;
+-            needTop = true; needBot = true;
+-        }
+-        if(d & KEY_UP) {
+-            cur = (cur - 1 + cnt) % cnt;
+-            needTop = true; needBot = true;
+-        }
+-        if(d & KEY_DOWN) {
+-            cur = (cur + 1) % cnt;
+-            needTop = true; needBot = true;
+-        }
+-        if(d & KEY_LEFT) {
+-            u8* p = items[cur].fieldPtr;
+-            *p = (u8)((*p + items[cur].count - 1) % items[cur].count);
+-            snprintf(statusMsg, sizeof(statusMsg), "已修改（未保存），按 [A] 保存生效");
+-            needTop = true; needBot = true;
+-        }
+-        if(d & KEY_RIGHT) {
+-            u8* p = items[cur].fieldPtr;
+-            *p = (u8)((*p + 1) % items[cur].count);
+-            snprintf(statusMsg, sizeof(statusMsg), "已修改（未保存），按 [A] 保存生效");
+-            needTop = true; needBot = true;
+-        }
+-        if(d & KEY_Y) {
+-            settings_fill_defaults(&tmp);
+-            snprintf(statusMsg, sizeof(statusMsg), "已重置为当前机型推荐默认值（按A保存）");
+-            needTop = true; needBot = true;
+-        }
+-        if(d & KEY_A) {
+-            g_settings = tmp;
+-            if(settings_save()) {
+-                savedAny = true;
+-                sound_play_ok();
+-                snprintf(statusMsg, sizeof(statusMsg), "已保存并生效！可继续调整或按 [B/SEL] 返回");
+-                needTop = true; needBot = true;
+-            } else {
+-                sound_play_err();
+-                snprintf(statusMsg, sizeof(statusMsg), "保存配置文件失败，请检查 SD 卡");
+-                needBot = true;
++            fb_report_add(&rep, "槽位:%lu->0直通(%s)",
++                (unsigned long)reqSlots,
++                (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
++        }"""
++
++    new_fallback = """        bool sawMemFail = false, sawThFail = false;
++        u32 origBlk = s->blockSize;
++        u32 curBlk = origBlk;
++        while(!s->asyncEnabled) {
++            for(int si = (int)slotIdx; si >= CFG_NSLOT_2; si--) {
++                u32 slots = g_cfgNetSlotCounts[si];
++                s->storage = (u8*)memalign(0x1000, (size_t)slots * curBlk);
++                if(!s->storage) { sawMemFail = true; continue; }
++                s->blockSize = curBlk;
++                s->slotCount = slots;
++                s->writerThread = threadCreate(writer_thread_fn, s, 0x10000, 0x20, 0, false);
++                if(s->writerThread) {
++                    s->asyncEnabled = true;
++                    if(tele) tele->queueSlots = slots;
++                    break;
++                }
++                sawThFail = true;
++                free(s->storage); s->storage = NULL; s->slotCount = 0;
+             }
++            if(s->asyncEnabled || curBlk <= 128 * 1024) break;
++            curBlk /= 2;
+         }
+ 
+-        if(needTop || needBot) {
+-            needTop = false; needBot = false;
+-            items = (tab == 0) ? localItems : netItems;
+-            cnt = (tab == 0) ? localCnt : netCnt;
+-
+-            {
+-                fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
+-                fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(36, 78, 130));
+-                font12_draw_text(GFX_TOP, 10, 6, 220, RGB8(255, 255, 255), "性能与调优设置");
+-                fb_draw_topbar_status();
+-
+-                fb_fill_rect(GFX_TOP, 10, 28, 186, 18, tab == 0 ? RGB8(59, 130, 246) : RGB8(28, 34, 48));
+-                fb_draw_rect_outline(GFX_TOP, 10, 28, 186, 18, tab == 0 ? RGB8(147, 197, 253) : RGB8(58, 68, 90));
+-                font12_draw_text(GFX_TOP, 44, 31, 140, RGB8(255, 255, 255), "本地 CIA 安装 (L)");
+-
+-                fb_fill_rect(GFX_TOP, 204, 28, 186, 18, tab == 1 ? RGB8(16, 135, 100) : RGB8(28, 34, 48));
+-                fb_draw_rect_outline(GFX_TOP, 204, 28, 186, 18, tab == 1 ? RGB8(110, 231, 183) : RGB8(58, 68, 90));
+-                font12_draw_text(GFX_TOP, 248, 31, 140, RGB8(255, 255, 255), "网络传输 (R)");
+-
+-                for(int i = 0; i < cnt; i++) {
+-                    int y = 50 + i * 20;
+-                    bool sel = (i == cur);
+-                    if(sel) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 62, 105));
+-                    font12_draw_text(GFX_TOP, 14, y, 165, sel ? RGB8(255, 255, 255) : RGB8(215, 225, 238), items[i].name);
+-
+-                    u8 val = *(items[i].fieldPtr);
+-                    char vbuf[48];
+-                    snprintf(vbuf, sizeof(vbuf), "< %s >", items[i].labels[val]);
+-                    font12_draw_text(GFX_TOP, 182, y, 130, sel ? RGB8(134, 239, 172) : RGB8(147, 197, 253), vbuf);
+-                    draw_slider_bar(318, y + 4, 68, (int)val, items[i].count, sel);
+-                }
++        if(s->asyncEnabled) {
++            if(s->blockSize < origBlk) {
++                fb_report_add(&rep, "单块:%luK->%luK(连续内存不足)",
++                    (unsigned long)(origBlk / 1024), (unsigned long)(s->blockSize / 1024));
+             }
+-
+-            {
+-                u32 memUsed = 0, memFree = 0;
+-                settings_get_heap_mem(&memUsed, &memFree, NULL);
+-
+-                fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
+-                fb_fill_rect(GFX_BOTTOM, 10, 10, 300, 44, RGB8(26, 32, 46));
+-                fb_draw_rect_outline(GFX_BOTTOM, 10, 10, 300, 44, RGB8(52, 64, 88));
+-                char sysLine[128];
+-                snprintf(sysLine, sizeof(sysLine),
+-                    "机型: %s   CPU限制: 30%%\n应用内存: 已用 %.1f / 剩余 %.1f MiB",
+-                    n3ds ? "New 3DS (804MHz)" : "Old 3DS",
+-                    memUsed / 1048576.0, memFree / 1048576.0);
+-                font12_draw_text(GFX_BOTTOM, 16, 16, 288, RGB8(147, 197, 253), sysLine);
+-
+-                fb_fill_rect(GFX_BOTTOM, 10, 62, 300, 74, RGB8(26, 32, 46));
+-                fb_draw_rect_outline(GFX_BOTTOM, 10, 62, 300, 74, RGB8(52, 64, 88));
+-                font12_draw_text(GFX_BOTTOM, 16, 68, 288, RGB8(253, 186, 116), items[cur].name);
+-                font12_draw_text(GFX_BOTTOM, 16, 86, 288, RGB8(226, 232, 240), items[cur].desc);
+-
+-                font12_draw_text(GFX_BOTTOM, 12, 146, 296, RGB8(134, 239, 172), statusMsg);
+-
+-                font12_draw_text(GFX_BOTTOM, 12, 174, 296, RGB8(148, 163, 184),
+-                    "[上/下] 选项   [左/右] 调档   [L/R] 切分页\n"
+-                    "[Y] 恢复推荐默认   [A] 保存(不退出)\n"
+-                    "[B / SELECT] 返回上一界面");
++            if(s->slotCount < reqSlots) {
++                fb_report_add(&rep, "槽位:%lu->%lu(%s)",
++                    (unsigned long)reqSlots, (unsigned long)s->slotCount,
++                    (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
++            }
++        } else {
++            s->blockSize = origBlk;
++            if(!alloc_direct_block(s, &rep)) {
++                snprintf(errOut, errSize, "Slot OOM (0槽128K失败)");
++                te_session_end(s, false, totalSize, errOut, errSize);
++                return false;
+             }
++            fb_report_add(&rep, "槽位:%lu->0直通(%s)",
++                (unsigned long)reqSlots,
++                (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
++        }"""
+ 
+-            gfxFlushBuffers();
+-            gfxSwapBuffers();
+-        }
+-        gspWaitForVBlank();
+-    }
++    if new_fallback not in t:
++        assert old_fallback in t, "未找到 transfer_engine.c 槽位回落块"
++        t = t.replace(old_fallback, new_fallback, 1)
++        p.write_text(t, encoding="utf-8")
++        print("[更新] source/transfer_engine.c: 槽位分配先降单块再降槽位")
++    else:
++        print("[跳过] source/transfer_engine.c 已包含新回落逻辑")
+ 
+-    return savedAny;
+-}
+-'''
+ 
++def patch_bridge_and_localsend():
++    bp = SRC / "bridge_srv.c"
++    bt = bp.read_text(encoding="utf-8")
++    zin_line = "            u32 _zInK = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K] / 1024;\n"
++    if zin_line in bt:
++        bt = bt.replace(zin_line, "", 1)
++        bp.write_text(bt, encoding="utf-8")
++        print("[清理] source/bridge_srv.c: 移除冗余 _zInK")
+ 
+-def patch_ops(filename: str, ops: list):
+-    p = SRC / filename
+-    if not p.exists():
+-        print(f"[错误] 找不到文件: {p}")
+-        sys.exit(1)
+-    text = p.read_text(encoding="utf-8")
+-    changed = False
+-    for desc, already, old, new in ops:
+-        if already and already in text:
+-            print(f"  [跳过] {filename}: {desc} (已存在)")
+-            continue
+-        if old not in text:
+-            print(f"[错误] {filename} 未找到锚点 ({desc}):\n---\n{old}\n---")
+-            sys.exit(1)
+-        text = text.replace(old, new, 1)
+-        changed = True
+-        print(f"  [更新] {filename}: {desc}")
+-    if changed:
+-        p.write_text(text, encoding="utf-8")
++    lp = SRC / "localsend_srv.c"
++    lt = lp.read_text(encoding="utf-8")
++    ls_dirs_block = 'static const char* const LS_DIRS[] = {"sdmc:/LocalSend","sdmc:/","sdmc:/3ds","sdmc:/roms","sdmc:/luma/titles"};\n#define LS_DIR_CNT (sizeof(LS_DIRS)/sizeof(LS_DIRS[0]))\n'
++    if ls_dirs_block in lt:
++        lt = lt.replace(ls_dirs_block, "", 1)
++        lp.write_text(lt, encoding="utf-8")
++        print("[清理] source/localsend_srv.c: 移除冗余 LS_DIRS/LS_DIR_CNT")
+ 
+ 
+ def main():
+-    # 1. 写入解耦目录选单模块 + 更新 settings.h/c
+-    (SRC / "dir_picker.h").write_text(DIR_PICKER_H.lstrip("\n"), encoding="utf-8")
+-    (SRC / "dir_picker.c").write_text(DIR_PICKER_C.lstrip("\n"), encoding="utf-8")
+-    (SRC / "settings.h").write_text(SETTINGS_H.lstrip("\n"), encoding="utf-8")
+-    (SRC / "settings.c").write_text(SETTINGS_C.lstrip("\n"), encoding="utf-8")
+-    print("[写入] source/dir_picker.h / dir_picker.c / settings.h / settings.c")
+-
+-    # 2. 更新 cia_browser.c：单块名称表收口回 5 档 (128K~2M)
+-    patch_ops("cia_browser.c", [
+-        (
+-            "单块名称表收口回 128K~2M",
+-            '"128K", "256K", "512K", "1M", "2M"\n};',
+-            '    "128K", "256K", "512K", "1M", "2M", "4M", "8M"',
+-            '    "128K", "256K", "512K", "1M", "2M"',
+-        ),
+-    ])
+-
+-    # 3. 更新 localsend_srv.c：接入公共 dir_picker
+-    patch_ops("localsend_srv.c", [
+-        (
+-            "引入 dir_picker.h",
+-            '#include "dir_picker.h"',
+-            '#include "settings.h"',
+-            '#include "settings.h"\n#include "dir_picker.h"',
+-        ),
+-        (
+-            "启动加载目录改用 dir_picker_load_current",
+-            "dir_picker_load_current(c->saveDir, sizeof(c->saveDir));",
+-            "load_dir(c);",
+-            "dir_picker_load_current(c->saveDir, sizeof(c->saveDir));",
+-        ),
+-        (
+-            "KEY_X 改用 dir_picker_run",
+-            "dir_picker_run(c->saveDir, sizeof(c->saveDir))",
+-            "dir_swkbd(c);",
+-            "dir_picker_run(c->saveDir, sizeof(c->saveDir));",
+-        ),
+-    ])
+-
+-    # 4. 更新 bridge_srv.c：接入 dir_picker + [X] 选目录 + [Y] 切 CIA 安装/仅保存模式
+-    patch_ops("bridge_srv.c", [
+-        (
+-            "引入 dir_picker.h",
+-            '#include "dir_picker.h"',
+-            '#include "settings.h"',
+-            '#include "settings.h"\n#include "dir_picker.h"',
+-        ),
+-        (
+-            "br_ctx_t 增加 ciaInstallMode 字段",
+-            "ciaInstallMode;",
+-            "volatile bool running, cancelTransfer, useZlib, batchActive;",
+-            "volatile bool running, cancelTransfer, useZlib, batchActive, ciaInstallMode;",
+-        ),
+-        (
+-            "bridge_fetch_one 判定接入 c->ciaInstallMode",
+-            "bool isCia = c->ciaInstallMode && cia_ends_with_ext(name), ok = true, zDone = false;",
+-            "bool isCia = cia_ends_with_ext(name), ok = true, zDone = false;",
+-            "bool isCia = c->ciaInstallMode && cia_ends_with_ext(name), ok = true, zDone = false;",
+-        ),
+-        (
+-            "启动初始化 ciaInstallMode 并调用公共目录加载",
+-            "c->ciaInstallMode = true;",
+-            "c->running = true; c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);",
+-            "c->running = true; c->ciaInstallMode = true; c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);",
+-        ),
+-        (
+-            "启动目录加载改用 dir_picker_load_current",
+-            "dir_picker_load_current(c->saveDir, sizeof(c->saveDir));",
+-            "br_load_dir(c);",
+-            "dir_picker_load_current(c->saveDir, sizeof(c->saveDir));",
+-        ),
+-        (
+-            "顶屏显示保存目录与 CIA 安装/仅保存模式",
+-            '"地址: %s:%d   目录: %s\\n"',
+-            '"地址: %s:%d   zlib: %s (zIn:%luK)\\n"\n                "状态: %s\\n"',
+-            '"地址: %s:%d   目录: %s\\n"\n                "状态: %s   [CIA:%s]  zlib:%s(%luK)\\n"',
+-        ),
+-        (
+-            "顶屏 snprintf 参数对齐目录与 CIA 模式",
+-            'c->saveDir,\n                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存",',
+-            'c->ipStr, BR_TCP_PORT, c->useZlib ? "开" : "关", (unsigned long)_zInK,\n                c->tele.active ? c->tele.statusText : c->idleStatus,',
+-            'c->ipStr, BR_TCP_PORT, c->saveDir,\n                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存", c->useZlib ? "开" : "关", (unsigned long)_zInK,',
+-        ),
+-        (
+-            "下屏按键提示更新为 [X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回",
+-            '"[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回"',
+-            '"[X]zlib [SEL]设置 [B]取消/返回 [START]退出"',
+-            '"[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回"',
+-        ),
+-    ])
+-
+-    # 用正则替换 bridge_srv.c 中 KEY_X 行（兼容 botSync / needBot）
+-    bp = SRC / "bridge_srv.c"
+-    bt = bp.read_text(encoding="utf-8")
+-    if "dir_picker_run(c->saveDir, sizeof(c->saveDir))" not in bt:
+-        bt2, n = re.subn(
+-            r'if\(!c->tele\.active && \(down & KEY_X\)\) \{[^}]+\}',
+-            'if(!c->tele.active && (down & KEY_X)) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }\n'
+-            '        if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; br_log(c, c->ciaInstallMode ? "[模式] CIA自动安装" : "[模式] 仅保存文件(不安装)"); needDraw = true; }',
+-            bt,
+-            count=1,
+-        )
+-        if n != 1:
+-            print("[错误] bridge_srv.c 未匹配到 KEY_X 锚点")
+-            sys.exit(1)
+-        bp.write_text(bt2, encoding="utf-8")
+-        print("  [更新] bridge_srv.c: [X] 选目录，[Y] 切 CIA 安装/仅保存模式")
+-
+-    print("\n[完成] v5 更新完毕，请执行 make 编译验证。")
++    if not SRC.exists():
++        print(f"[错误] 找不到目录: {SRC}")
++        sys.exit(1)
++    patch_transfer_engine()
++    patch_bridge_and_localsend()
++    print("\n[完成] v6 修复已写入，请执行 make 编译。")
+ 
+ 
+ if __name__ == "__main__":
+diff --git a/asyncEnabled b/asyncEnabled
+new file mode 100644
+index 0000000..e69de29
+diff --git a/banner.png b/banner.png
+index 4ab0a84..818a4e7 100644
+Binary files a/banner.png and b/banner.png differ
+diff --git a/blockSize b/blockSize
+new file mode 100644
+index 0000000..e69de29
+diff --git a/gen_assets.py b/gen_assets.py
+new file mode 100644
+index 0000000..0481874
+--- /dev/null
++++ b/gen_assets.py
+@@ -0,0 +1,152 @@
++from pathlib import Path
++from PIL import Image, ImageDraw, ImageFont
++
++APP_TITLE = "3DSDrop"
++APP_SUB   = "Transfer & CIA Installer"
++
++def load_font(size: int, bold: bool = True):
++    candidates = [
++        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf" if bold else "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
++        "/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf",
++    ]
++    for p in candidates:
++        if Path(p).exists():
++            return ImageFont.truetype(p, size)
++    return ImageFont.load_default()
++
++def draw_centered_text(draw, box, text, font, fill):
++    x0, y0, x1, y1 = box
++    bb = draw.textbbox((0, 0), text, font=font)
++    ref = draw.textbbox((0, 0), "Ag", font=font)
++    tw = bb[2] - bb[0]
++    th = ref[3] - ref[1]
++    tx = x0 + (x1 - x0 - tw) // 2 - bb[0]
++    ty = y0 + (y1 - y0 - th) // 2 - ref[1]
++    draw.text((tx, ty), text, font=font, fill=fill)
++
++def draw_badge(d, bx: int, by: int, size: int):
++    """在 (bx, by) 处绘制 size x size 的同款图标徽章（icon.png 与 banner.png 共用）"""
++    u = size / 44.0
++    d.rounded_rectangle(
++        [bx, by, bx + size, by + size],
++        radius=int(round(9 * u)),
++        fill=(26, 38, 62, 255),
++        outline=(96, 165, 250, 255),
++        width=max(2, int(round(2 * u))),
++    )
++    # 箭杆
++    d.rounded_rectangle(
++        [bx + int(round(19 * u)), by + int(round(9 * u)), bx + int(round(25 * u)), by + int(round(22 * u))],
++        radius=max(1, int(round(2 * u))),
++        fill=(56, 189, 248, 255),
++    )
++    # 箭头三角
++    d.polygon(
++        [
++            (bx + int(round(12 * u)), by + int(round(20 * u))),
++            (bx + int(round(32 * u)), by + int(round(20 * u))),
++            (bx + int(round(22 * u)), by + int(round(31 * u))),
++        ],
++        fill=(56, 189, 248, 255),
++    )
++    # 底部托盘
++    d.rounded_rectangle(
++        [bx + int(round(11 * u)), by + int(round(33 * u)), bx + int(round(33 * u)), by + int(round(36 * u))],
++        radius=max(1, int(round(1.5 * u))),
++        fill=(52, 211, 153, 255),
++    )
++
++def make_icon(out_path: str = "icon.png"):
++    # 4x 超采样绘制 48x48，与 banner 中的徽章完全一致
++    S = 4
++    W, H = 48 * S, 48 * S
++    img = Image.new("RGBA", (W, H), (14, 19, 30, 255))
++    d = ImageDraw.Draw(img)
++    pad = 2 * S
++    draw_badge(d, pad, pad, W - pad * 2 - 1)
++    img = img.resize((48, 48), Image.Resampling.LANCZOS)
++    img.save(out_path)
++    print(f"已生成 {out_path} (48x48)")
++
++def make_banner(out_path: str = "banner.png"):
++    S = 2
++    W, H = 256 * S, 128 * S
++    card_box = [4*S, 4*S, W-4*S-1, H-4*S-1]
++    radius = 10 * S
++    cap_h = 10 * S
++
++    card = Image.new("RGBA", (W, H), (0, 0, 0, 0))
++    dc = ImageDraw.Draw(card)
++    dc.rectangle(card_box, fill=(20, 27, 42, 255))
++
++    top_cap_y1 = 4 * S + cap_h
++    bot_cap_y0 = H - 4 * S - cap_h
++
++    # 1. 上下对称封边
++    cap_color = (29, 78, 216, 255)
++    dc.rectangle([4*S, 4*S, W-4*S-1, top_cap_y1], fill=cap_color)
++    dc.rectangle([4*S, bot_cap_y0, W-4*S-1, H-4*S-1], fill=cap_color)
++
++    # 2. 中间黑色主区：徽章 + 文字整体水平和垂直居中
++    pills_h = 28 * S
++    pills_y1 = bot_cap_y0
++    pills_y0 = pills_y1 - pills_h
++
++    f_title = load_font(24 * S, bold=True)
++    f_sub   = load_font(11 * S, bold=False)
++    tb = dc.textbbox((0, 0), APP_TITLE, font=f_title)
++    sb = dc.textbbox((0, 0), APP_SUB, font=f_sub)
++    text_w = max(tb[2] - tb[0], sb[2] - sb[0])
++
++    badge_sz = 44 * S
++    gap = 12 * S
++    total_w = badge_sz + gap + text_w
++    bx = (W - total_w) // 2
++    mid_cy = (top_cap_y1 + pills_y0) // 2
++    by = mid_cy - badge_sz // 2
++
++    draw_badge(dc, bx, by, badge_sz)
++    tx = bx + badge_sz + gap
++    dc.text((tx - tb[0], by - 1*S), APP_TITLE, font=f_title, fill=(255, 255, 255, 255))
++    dc.text((tx - sb[0], by + 28*S), APP_SUB, font=f_sub, fill=(148, 163, 184, 255))
++
++    # 3. 底部四个平直色块
++    pills = [
++        ("LocalSend", (59, 130, 246, 255)),
++        ("Web",       (16, 135, 100, 255)),
++        ("Local CIA", (124, 58, 237, 255)),
++        ("Bridge",    (180, 83, 9, 255)),
++    ]
++    inner_x0 = 6 * S
++    inner_x1 = W - 6 * S
++    pw = (inner_x1 - inner_x0) // 4
++
++    f_pill = load_font(10 * S, bold=True)
++    for sz in range(11 * S, 7 * S, -1):
++        cand = load_font(sz, bold=True)
++        max_w = max(dc.textbbox((0, 0), lbl, font=cand)[2] - dc.textbbox((0, 0), lbl, font=cand)[0] for lbl, _ in pills)
++        if max_w <= pw - 6 * S:
++            f_pill = cand
++            break
++
++    for i, (label, color) in enumerate(pills):
++        x0 = inner_x0 + i * pw
++        x1 = inner_x1 if i == 3 else (x0 + pw)
++        rx0 = 4 * S if i == 0 else x0
++        rx1 = W - 4 * S if i == 3 else x1
++        dc.rectangle([rx0, pills_y0, rx1, pills_y1], fill=color)
++        draw_centered_text(dc, (x0, pills_y0, x1, pills_y1), label, f_pill, (255, 255, 255, 255))
++
++    mask = Image.new("L", (W, H), 0)
++    ImageDraw.Draw(mask).rounded_rectangle(card_box, radius=radius, fill=255)
++    img = Image.new("RGBA", (W, H), (14, 19, 30, 255))
++    img.paste(card, (0, 0), mask)
++    ImageDraw.Draw(img).rounded_rectangle(card_box, radius=radius, outline=(59, 130, 246, 255), width=2*S)
++
++    img = img.resize((256, 128), Image.Resampling.LANCZOS)
++    img.save(out_path)
++    print(f"已生成 {out_path} (256x128)")
++
++if __name__ == "__main__":
++    make_icon("icon.png")
++    make_banner("banner.png")
+diff --git a/icon.png b/icon.png
+index a90ee59..cbd39fa 100644
+Binary files a/icon.png and b/icon.png differ
+diff --git a/romfs/icon.png b/romfs/icon.png
+index a90ee59..cbd39fa 100644
+Binary files a/romfs/icon.png and b/romfs/icon.png differ
+diff --git a/romfs/web/index.html b/romfs/web/index.html
+index ca584f5..290c69d 100644
+--- a/romfs/web/index.html
++++ b/romfs/web/index.html
+@@ -4,7 +4,7 @@
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width, initial-scale=1">
+ <meta name="color-scheme" content="dark light">
+-<title>3DS 文件管理</title>
++<title>3DSDrop 文件管理</title>
+ <style>
+ :root{
+   --bg:#12161f;--card:#1b2230;--ink:#e6ecf5;--muted:#94a3b8;--line:#2d374b;
+@@ -424,7 +424,6 @@ function folderMenu(){
+ 
+ function entryActions(f){
+   const path = join(cwd, f.name);
+-  const isCia = !f.dir && /\.cia$/i.test(f.name);
+   return [
+     f.dir && ['folder', '打开', () => openEntry(f)],
+     !f.dir && ['download', '下载', () => download(f)],
+@@ -619,14 +618,6 @@ async function deleteMany(files){
+     sel.clear(); toast('已删除', 'ok'); go(cwd);
+   });
+ }
+-async function installCia(f){
+-  if(!await confirmAsk('确定安装 "' + f.name + '" 到 3DS 主机？', false, '安装 CIA')) return;
+-  run(async () => {
+-    toast('正在安装: ' + f.name);
+-    await api('POST', 'install', {path:join(cwd, f.name)});
+-    toast('已安装: ' + f.name, 'ok');
+-  });
+-}
+ 
+ function toClip(paths){
+   paths = paths || selected().map(f => join(cwd, f.name));
+@@ -803,7 +794,7 @@ async function enqueue(jobs){
+     if(j.file && /\.cia$/i.test(j.file.name)){
+       if(!hasFolder && ciaAction === 'install'){
+         j.installAfter = true;
+-        j.path = '/nsa/web-install/' + j.file.name;
++        j.path = '/3dsdrop/web-install/' + j.file.name;
+       } else {
+         j.installAfter = false;
+         if(!j.path) j.path = cwd + j.file.name;
+diff --git a/slotCount b/slotCount
+new file mode 100644
+index 0000000..e69de29
+diff --git a/source/bridge_srv.c b/source/bridge_srv.c
+index a3611ba..81636ee 100644
+--- a/source/bridge_srv.c
++++ b/source/bridge_srv.c
+@@ -3,6 +3,8 @@
+ #include "font12.h"
+ #include "sound.h"
+ #include "transfer_engine.h"
++#include "http_stream.h"
++#include "net_ui.h"
+ #include "settings.h"
+ #include "dir_picker.h"
+ #include <arpa/inet.h>
+@@ -27,25 +29,12 @@ typedef struct {
+     volatile bool running, cancelTransfer, useZlib, batchActive, ciaInstallMode;
+     Thread worker; int tcpSock, udpSock;
+     char ipStr[32], saveDir[256], idleStatus[160];
+-    char logs[8][88]; int logCnt; u32 logSeq;
++    net_log_t log;
+     u32 peakBps, avgBps, elapsedMs; u64 startMs;
+     te_telemetry_t tele;
+ } br_ctx_t;
+ 
+-static void br_log(br_ctx_t* c, const char* msg) {
+-    if(c->logCnt < 8) snprintf(c->logs[c->logCnt++], 88, "%s", msg);
+-    else { memmove(c->logs[0], c->logs[1], sizeof(c->logs[0]) * 7); snprintf(c->logs[7], 88, "%s", msg); }
+-    c->logSeq++;
+-}
+-static void br_load_dir(br_ctx_t* c) {
+-    snprintf(c->saveDir, sizeof(c->saveDir), "sdmc:/LocalSend");
+-    FILE* fp = fopen("sdmc:/3ds/localsend3ds_dir.txt", "r");
+-    if(fp) {
+-        char b[256] = {0};
+-        if(fgets(b, sizeof(b), fp)) { char* nl = strpbrk(b, "\r\n"); if(nl) *nl = '\0'; if(b[0]) snprintf(c->saveDir, sizeof(c->saveDir), "%s", b); }
+-        fclose(fp);
+-    }
+-}
++static void br_log(br_ctx_t* c, const char* msg) { net_log_add(&c->log, msg); }
+ static int br_recv(int sock, u8* dst, int len, volatile bool* run, volatile bool* cancel) {
+     u64 t0 = osGetTime();
+     while(*run) {
+@@ -78,6 +67,8 @@ static void url_basename(const char* path, char* out, size_t sz) {
+     out[j] = '\0'; if(!j) snprintf(out, sz, "download.cia");
+ }
+ 
++
++
+ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
+     char host[64], path[512], name[256], errD[160] = "传输失败";
+     int port = 80;
+@@ -90,9 +81,19 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
+     if(connect(s, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close(s); br_log(c, "[失败] 连接电脑失败"); return false; }
+     te_configure_client_socket(s);
+ 
++    u8 zlvlIdx = (g_settings.netZlibLevelIdx < CFG_ZLVL_COUNT) ? g_settings.netZlibLevelIdx : CFG_ZLVL_6;
++    u8 zlvl = c->useZlib ? g_cfgZlibLevelVals[zlvlIdx] : 0;
+     char req[768];
+-    int rn = snprintf(req, sizeof(req), "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAccept-Encoding: %s\r\nConnection: close\r\n\r\n",
+-        path, host, port, c->useZlib ? "gzip, deflate" : "identity");
++    int rn = 0;
++    if(zlvl > 0) {
++        rn = snprintf(req, sizeof(req),
++            "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAccept-Encoding: gzip, deflate\r\nX-Zlib-Level: %u\r\nConnection: close\r\n\r\n",
++            path, host, port, (unsigned)zlvl);
++    } else {
++        rn = snprintf(req, sizeof(req),
++            "GET %s HTTP/1.1\r\nHost: %s:%d\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n",
++            path, host, port);
++    }
+     te_send_all(s, req, (size_t)rn);
+ 
+     char hdr[4096]; int hlen = 0; char* bend = NULL;
+@@ -106,15 +107,28 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
+     int code = 0; sscanf(hdr, "HTTP/%*s %d", &code);
+     if(code != 200) { close(s); snprintf(errD, sizeof(errD), "[失败] HTTP %d", code); br_log(c, errD); return false; }
+ 
+-    u64 contentLen = 0; bool isZlib = false;
++    u64 contentLen = 0, rawContentLen = 0; bool isZlib = false, isChunked = false;
+     for(const char* p = hdr; p < bend; ) {
+-        if(strncasecmp(p, "Content-Length:", 15) == 0) contentLen = strtoull(p + 15, NULL, 10);
+-        else if(strncasecmp(p, "Content-Encoding:", 17) == 0 && (strstr(p, "gzip") || strstr(p, "deflate"))) isZlib = true;
+-        const char* nl = strstr(p, "\r\n"); if(!nl || nl >= bend) break; p = nl + 2;
++        const char* nl = strstr(p, "\r\n");
++        const char* lineEnd = (nl && nl < bend) ? nl : bend;
++        if(strncasecmp(p, "Content-Length:", 15) == 0) {
++            contentLen = strtoull(p + 15, NULL, 10);
++        } else if(strncasecmp(p, "X-Raw-Content-Length:", 21) == 0) {
++            rawContentLen = strtoull(p + 21, NULL, 10);
++        } else if(strncasecmp(p, "Content-Encoding:", 17) == 0) {
++            if(http_hdr_line_has_ci(p + 17, lineEnd, "gzip") || http_hdr_line_has_ci(p + 17, lineEnd, "deflate")) isZlib = true;
++        } else if(strncasecmp(p, "Transfer-Encoding:", 18) == 0) {
++            if(http_hdr_line_has_ci(p + 18, lineEnd, "chunked")) isChunked = true;
++        }
++        if(!nl || nl >= bend) break;
++        p = nl + 2;
+     }
+-    u8* pre = (u8*)(bend + 4); int preLen = hlen - (int)(bend + 4 - hdr), prePos = 0;
++    u8 hsRx[4096];
++    http_stream_t bs;
++    http_stream_init(&bs, s, &c->running, &c->cancelTransfer, (const u8*)(bend + 4), hlen - (int)(bend + 4 - hdr), hsRx, (int)sizeof(hsRx), isChunked, (!isZlib && !isChunked && contentLen > 0), contentLen);
++
+     bool isCia = c->ciaInstallMode && cia_ends_with_ext(name), ok = true, zDone = false;
+-    u64 expectTot = isZlib ? 0 : contentLen;
++    u64 expectTot = isZlib ? rawContentLen : (isChunked ? 0 : contentLen);
+     u32 zInSz = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K];
+     z_stream zs = {0}; u8* zIn = NULL;
+     if(isZlib) {
+@@ -136,24 +150,31 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
+     u64 _irk0 = svcGetSystemTick();
+     while(ok && isCia && initLen < reqBlk && c->running && !c->cancelTransfer) {
+         if(!isZlib) {
+-            if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = reqBlk - initLen; if(av < tk) tk = av; memcpy(initBuf + initLen, pre + prePos, tk); prePos += (int)tk; initLen += tk; }
+-            else { int r = br_recv(s, initBuf + initLen, (int)(reqBlk - initLen), &c->running, &c->cancelTransfer); if(r > 0) initLen += (u32)r; else if(r == 0) break; else { ok = false; break; } }
++            int r = http_stream_read(&bs, initBuf + initLen, reqBlk - initLen);
++            if(r > 0) initLen += (u32)r;
++            else if(r == 0) break;
++            else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked头读取失败" : "读取失败"); break; }
+         } else {
++            bool inEof = false;
+             if(zs.avail_in == 0) {
+-                if(prePos < preLen) { int tk = preLen - prePos; if(tk > (int)zInSz) tk = (int)zInSz; memcpy(zIn, pre + prePos, (size_t)tk); prePos += tk; zs.next_in = zIn; zs.avail_in = (uInt)tk; }
+-                else { int r = br_recv(s, zIn, (int)zInSz, &c->running, &c->cancelTransfer); if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; } else { if(r < 0) ok = false; break; } }
++                int r = http_stream_read(&bs, zIn, zInSz);
++                if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; }
++                else if(r == 0) inEof = true;
++                else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked读取失败" : "读取失败"); break; }
+             }
++            u32 before = initLen;
+             zs.next_out = initBuf + initLen; zs.avail_out = reqBlk - initLen;
+             int zr = inflate(&zs, Z_NO_FLUSH);
+             initLen = reqBlk - zs.avail_out;
+             if(zr == Z_STREAM_END) { zDone = true; break; }
++            if(zr == Z_BUF_ERROR && inEof && initLen == before) break;
+             if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "zlib解压错误"); break; }
+         }
+     }
+ 
+-    c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
+     te_session_t sess = {0};
+     if(isCia) initRecvTicks = svcGetSystemTick() - _irk0;
++    c->peakBps = 0; c->avgBps = 0; c->tele.processed = 0; c->tele.total = 0; c->tele.bytesPerSec = 0; c->elapsedMs = 0; c->startMs = osGetTime();
+     if(ok) ok = te_session_begin_ex(&sess, &c->tele, name, c->saveDir, expectTot, initBuf, initLen, isCia, errD, sizeof(errD));
+     if(ok) c->tele.recvTicks += initRecvTicks;
+     free(initBuf);
+@@ -167,18 +188,25 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
+         u64 _rk0 = svcGetSystemTick();
+         while(clen < sessBlk && c->running && !c->cancelTransfer) {
+             if(!isZlib) {
+-                if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = sessBlk - clen; if(av < tk) tk = av; memcpy(sb + clen, pre + prePos, tk); prePos += (int)tk; clen += tk; }
+-                else { int r = br_recv(s, sb + clen, (int)(sessBlk - clen), &c->running, &c->cancelTransfer); if(r > 0) clen += (u32)r; else if(r == 0) { eof = true; break; } else { ok = false; break; } }
++                int r = http_stream_read(&bs, sb + clen, sessBlk - clen);
++                if(r > 0) clen += (u32)r;
++                else if(r == 0) { eof = true; break; }
++                else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked读取失败" : "读取失败"); break; }
+                 if(expectTot > 0 && wTot + clen >= expectTot) { eof = true; break; }
+             } else {
++                bool inEof = false;
+                 if(zs.avail_in == 0) {
+-                    if(prePos < preLen) { int tk = preLen - prePos; if(tk > (int)zInSz) tk = (int)zInSz; memcpy(zIn, pre + prePos, (size_t)tk); prePos += tk; zs.next_in = zIn; zs.avail_in = (uInt)tk; }
+-                    else { int r = br_recv(s, zIn, (int)zInSz, &c->running, &c->cancelTransfer); if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; } else if(r == 0) { eof = true; break; } else { ok = false; break; } }
++                    int r = http_stream_read(&bs, zIn, zInSz);
++                    if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; }
++                    else if(r == 0) inEof = true;
++                    else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked读取失败" : "读取失败"); break; }
+                 }
++                u32 before = clen;
+                 zs.next_out = sb + clen; zs.avail_out = sessBlk - clen;
+                 int zr = inflate(&zs, Z_NO_FLUSH);
+                 clen = sessBlk - zs.avail_out;
+                 if(zr == Z_STREAM_END) { zDone = true; eof = true; break; }
++                if(zr == Z_BUF_ERROR && inEof && clen == before) { eof = true; break; }
+                 if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "zlib解压错误"); break; }
+             }
+         }
+@@ -189,10 +217,18 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
+             if(!te_session_commit_slot(&sess, si, clen, errD, sizeof(errD))) { ok = false; break; }
+             wTot += clen; c->tele.processed = wTot; if(c->tele.total < wTot) c->tele.total = wTot; bSince += clen;
+             u64 now = osGetTime();
+-            if(now - tLast >= 500) { u32 cb = (u32)(bSince / ((now - tLast) / 1000.0f)); c->tele.bytesPerSec = cb; if(cb > c->peakBps) c->peakBps = cb; if(now > c->startMs) c->avgBps = (u32)(wTot / ((now - c->startMs) / 1000.0f)); bSince = 0; tLast = now; }
++            u64 dtMs = (now >= tLast) ? (now - tLast) : 0;
++            if(dtMs >= 1000 && bSince >= 256 * 1024) {
++                u32 curB = (u32)((u64)bSince * 1000ULL / dtMs);
++                c->tele.bytesPerSec = curB;
++                if((now - c->startMs) >= 2000 && curB <= 4 * 1048576U && curB > c->peakBps) c->peakBps = curB;
++                if(now > c->startMs) c->avgBps = (u32)((wTot * 1000ULL) / (now - c->startMs));
++                bSince = 0; tLast = now;
++            }
+         }
+         if(eof) break;
+     }
++    if(ok && isZlib && !zDone) { ok = false; snprintf(errD, sizeof(errD), "zlib流不完整"); }
+     if(isZlib) { inflateEnd(&zs); free(zIn); }
+     close(s);
+     if(sess.tele) ok = te_session_end(&sess, ok, expectTot, errD, sizeof(errD));
+@@ -266,7 +302,8 @@ static void br_worker(void* arg) {
+ 
+ void bridge_srv_run(const char* ipStr) {
+     br_ctx_t* c = (br_ctx_t*)calloc(1, sizeof(br_ctx_t)); if(!c) return;
+-    c->running = true; c->ciaInstallMode = true; c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
++    net_log_init(&c->log);
++    c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
+     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
+     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 CIA Bridge 连接...");
+     dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
+@@ -306,57 +343,26 @@ void bridge_srv_run(const char* ipStr) {
+         if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; br_log(c, c->ciaInstallMode ? "[模式] CIA自动安装" : "[模式] 仅保存文件(不安装)"); needDraw = true; }
+         if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); c->useZlib = (g_settings.netBridgeZlib != 0); needDraw = true; botSync = 2; }
+         u64 nowMs = osGetTime();
+-        if(c->logSeq != prevLog) botSync = 2;
++        if(c->log.seq != prevLog) botSync = 2;
+         if(botSync > 0) needDraw = true;
+-        if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
++        if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
+         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
+         if(needDraw) {
+             u64 _dk0 = svcGetSystemTick();
+             needDraw = false; lastDraw = nowMs;
+-            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->logSeq;
++            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->log.seq;
+             snprintf(prevF, sizeof(prevF), "%s", c->tele.currentFile); snprintf(prevSt, sizeof(prevSt), "%s", c->tele.statusText); snprintf(prevId, sizeof(prevId), "%s", c->idleStatus);
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(180, 83, 9));
+-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "CIA Bridge 接收器"); fb_draw_topbar_status();
+-            u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
+-            u32 _zInK = g_cfgZlibInBytes[g_settings.netZlibInIdx < CFG_ZIN_COUNT ? g_settings.netZlibInIdx : CFG_ZIN_32K] / 1024;
+-            char t[1024];
+-            snprintf(t, sizeof(t),
+-                "地址: %s:%d   目录: %s\n"
+-                "状态: %s   [CIA:%s]  zlib:%s(%luK)\n"
+-                "文件: %s\n"
+-                "进度: %.2f / %.2f MiB (%.1f%%)\n"
+-                "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
+-                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
+-                "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
+-                c->ipStr, BR_TCP_PORT, c->saveDir,
+-                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存", c->useZlib ? "开" : "关", (unsigned long)_zInK,
+-                c->tele.currentFile[0] ? c->tele.currentFile : "-",
+-                c->tele.processed/1048576.0, c->tele.total/1048576.0,
+-                c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
+-                c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
+-                (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
+-                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
+-                (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
+-                _hu / 1048576.0, _hf / 1048576.0);
+-            int _ty = font12_draw_text(GFX_TOP, 12, 32, 376, RGB8(230, 236, 245), t);
+-            if(g_settings.netPerfDebug) {
+-                char _pl[128];
+-                snprintf(_pl, sizeof(_pl), "打点: 收%.2fs 写%.2fs 等%.2fs 刷%.2fs",
+-                    (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.waitTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.drawTicks / (double)SYSCLOCK_ARM11);
+-                font12_draw_text(GFX_TOP, 12, _ty + 2, 376, RGB8(147, 197, 253), _pl);
+-            }
+-            fb_draw_progress(GFX_TOP, 12, 204, 376, 20, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
++            u8 _zIdx = (g_settings.netZlibLevelIdx < CFG_ZLVL_COUNT) ? g_settings.netZlibLevelIdx : CFG_ZLVL_6;
++            u8 _zLvl = c->useZlib ? g_cfgZlibLevelVals[_zIdx] : 0;
++            char zTag[16], l1[320], l2[256];
++            if(_zLvl > 0) snprintf(zTag, sizeof(zTag), "ZLIB:L%u", (unsigned)_zLvl);
++            else snprintf(zTag, sizeof(zTag), "RAW");
++            snprintf(l1, sizeof(l1), "地址: %s:%d   目录: %s", c->ipStr, BR_TCP_PORT, c->saveDir);
++            snprintf(l2, sizeof(l2), "状态: %s  [CIA:%s] [%s]", c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存", zTag);
++            net_ui_draw_top("CIA Bridge 接收器", RGB8(180, 83, 9), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
+             if(botSync > 0) {
+                 botSync--;
+-                fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
+-                font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(253, 186, 116), "操作日志:");
+-                int ly = 32;
+-                for(int i = 0; i < c->logCnt && ly < 192; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
+-                font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
++                net_ui_draw_bottom(&c->log, RGB8(253, 186, 116), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
+             }
+             gfxFlushBuffers(); gfxSwapBuffers();
+             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);
+diff --git a/source/cia_browser.c b/source/cia_browser.c
+index 7ce56a6..6879e7c 100644
+--- a/source/cia_browser.c
++++ b/source/cia_browser.c
+@@ -67,36 +67,10 @@ static Result cb_del_file(FS_Archive arch, const char* path) {
+ }
+ 
+ static Result cb_del_dir_rec(FS_Archive arch, const char* dirPath) {
+-    u16 u16b[512]; FS_Path fsp; Handle dh = 0;
++    u16 u16b[512]; FS_Path fsp;
+     Result r = cb_make_u16_path(&fsp, u16b, 512, dirPath);
+     if(R_FAILED(r)) return r;
+-    r = FSUSER_OpenDirectory(&dh, arch, fsp);
+-    if(R_FAILED(r)) return r;
+-
+-    FS_DirectoryEntry ents[8]; u32 cnt = 0;
+-    while(R_SUCCEEDED(FSDIR_Read(dh, &cnt, 8, ents)) && cnt > 0) {
+-        for(u32 i = 0; i < cnt; i++) {
+-            char nm[256] = {0};
+-            ssize_t l = utf16_to_utf8((uint8_t*)nm, ents[i].name, sizeof(nm) - 1);
+-            if(l <= 0) continue;
+-            nm[l] = '\0';
+-            if(strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
+-            char child[600];
+-            cb_join_path(child, sizeof(child), dirPath, nm);
+-            Result sub = (ents[i].attributes & FS_ATTRIBUTE_DIRECTORY)
+-                ? cb_del_dir_rec(arch, child)
+-                : cb_del_file(arch, child);
+-            if(R_FAILED(sub)) {
+-                FSDIR_Close(dh);
+-                return sub;
+-            }
+-        }
+-    }
+-    FSDIR_Close(dh);
+-
+-    r = cb_make_u16_path(&fsp, u16b, 512, dirPath);
+-    if(R_FAILED(r)) return r;
+-    return FSUSER_DeleteDirectory(arch, fsp);
++    return FSUSER_DeleteDirectoryRecursively(arch, fsp);
+ }
+ 
+ static int cb_cmp(const void* a, const void* b) {
+@@ -115,7 +89,7 @@ static Result cb_scan_ex(cb_ctx_t* c, int keepCur) {
+     cb_entry_t* tmp = (cb_entry_t*)malloc(sizeof(cb_entry_t) * CB_MAX_ENTRIES);
+     if(!tmp) {
+         FSDIR_Close(dh);
+-        return false;
++        return -1;
+     }
+     int nCnt = 0;
+     FS_DirectoryEntry ents[8]; u32 cnt = 0;
+@@ -352,8 +326,10 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name,
+     bool reqDbl = (g_settings.localDblBuf != 0);
+     int reqPfSlotIdx = (g_settings.localPrefetchSlots < CFG_PF_SLOT_COUNT) ? g_settings.localPrefetchSlots : CFG_PF_SLOT_1;
+     int reqPfSlots = (int)g_cfgPrefetchSlots[reqPfSlotIdx];
+-    int reqBufCnt = reqDbl ? (1 + reqPfSlots) : 1;
+     bool reqPrefetch = (g_settings.localPrefetch == CFG_PF_CORE2);
++    bool canPrefetch = reqPrefetch && isN3ds;
++    if(reqPrefetch && !isN3ds) fb_report_add(&rep, "预读:Old3DS无核2->同步");
++    int reqBufCnt = (reqDbl && canPrefetch) ? (1 + reqPfSlots) : 1;
+     int fsPrioIdx = (g_settings.localFsPrioIdx < CFG_FS_PRIO_COUNT) ? g_settings.localFsPrioIdx : 0;
+     /* 线程优先级固定默认 0x18 */
+     int refIdx = (g_settings.localRefreshIdx < CFG_REF_COUNT) ? g_settings.localRefreshIdx : CFG_REF_1S;
+@@ -410,11 +386,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name,
+     u32 allocBytes = blkSz * (u32)actualBufCnt;
+ 
+     /* 预读线程判定：Old 3DS 无核 2 强制退回同步 */
+-    bool usePfThread = false;
+-    if(reqPrefetch && actualBufCnt >= 2) {
+-        if(isN3ds) usePfThread = true;
+-        else fb_report_add(&rep, "预读:Old3DS无核2->同步");
+-    }
++    bool usePfThread = (canPrefetch && actualBufCnt >= 2);
+ 
+     /* 安装期间禁止休眠 + 应用共享 FS 优先级与线程优先级 */
+     aptSetSleepAllowed(false);
+@@ -612,6 +584,8 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name,
+                     totalMs / 1000.0, sdS, amS, waitS, drawS);
+                 cb_log(c, pmsg);
+             }
++        } else if(!err[0]) {
++            snprintf(err, errSz, "首块读取失败 0x%08lX", (unsigned long)rFirst);
+         }
+     } else {
+         snprintf(err, errSz, "打开文件失败");
+diff --git a/source/cia_install.c b/source/cia_install.c
+index ac7aff6..725a07a 100644
+--- a/source/cia_install.c
++++ b/source/cia_install.c
+@@ -76,6 +76,24 @@ static Result fs_add_seed(u64 tid, const u8 seed[16]) {
+ 
+ static void dl_import_seed(u64 tid) {
+     if(!tid) return;
++    /* 1. 优先读取本地 /fbi/seed/<tid>.dat，离线零等待 */
++    char localPath[64];
++    snprintf(localPath, sizeof(localPath), "sdmc:/fbi/seed/%016llX.dat", tid);
++    FILE* fp = fopen(localPath, "rb");
++    if(fp) {
++        u8 localSeed[16];
++        size_t got = fread(localSeed, 1, sizeof(localSeed), fp);
++        fclose(fp);
++        if(got == sizeof(localSeed)) {
++            fs_add_seed(tid, localSeed);
++            return;
++        }
++    }
++    /* 2. 仅标准 3DS 游戏本体 (00040000) 且已连 Wi-Fi 时联网取 Seed */
++    if((tid >> 32) != 0x00040000ULL) return;
++    u32 wifiSt = 0;
++    if(R_FAILED(ACU_GetWifiStatus(&wifiSt)) || wifiSt == 0) return;
++
+     u8 reg = CFG_REGION_USA; CFGU_SecureInfoGetRegion(&reg);
+     if(reg > CFG_REGION_TWN) return;
+     static const char* regs[] = {"JP","US","GB","GB","HK","KR","TW"};
+@@ -86,7 +104,8 @@ static void dl_import_seed(u64 tid) {
+     curl_easy_setopt(curl, CURLOPT_URL, url);
+     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
++    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 2L);
++    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 4L);
+     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, seed_cb);
+     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &dl);
+     CURLcode cc = curl_easy_perform(curl);
+diff --git a/source/dir_picker.c b/source/dir_picker.c
+index 0829d3c..a2b1f1a 100644
+--- a/source/dir_picker.c
++++ b/source/dir_picker.c
+@@ -93,7 +93,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
+     dp_load_all(dirs, &dirCount, curDir, curDirSz, &presetIdx);
+ 
+     int cur = (presetIdx >= 0 && presetIdx < dirCount) ? presetIdx : 0;
+-    bool dirty = true, changed = false;
++    int dirty = 2; bool changed = false;
+ 
+     gfxSetDoubleBuffering(GFX_TOP, true);
+     gfxSetDoubleBuffering(GFX_BOTTOM, true);
+@@ -105,8 +105,8 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
+             dp_save_all(dirs, dirCount, curDir);
+             break;
+         }
+-        if(d & KEY_UP)   { cur = (cur - 1 + dirCount) % dirCount; dirty = true; }
+-        if(d & KEY_DOWN) { cur = (cur + 1) % dirCount; dirty = true; }
++        if(d & KEY_UP)   { cur = (cur - 1 + dirCount) % dirCount; dirty = 2; }
++        if(d & KEY_DOWN) { cur = (cur + 1) % dirCount; dirty = 2; }
+         if((d & KEY_L) && cur > 0) {
+             char tmp[256];
+             memcpy(tmp, dirs[cur], 256);
+@@ -116,7 +116,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
+             else if(presetIdx == cur - 1) presetIdx = cur;
+             cur--;
+             dp_save_all(dirs, dirCount, curDir);
+-            dirty = true;
++            dirty = 2;
+         }
+         if((d & KEY_R) && cur + 1 < dirCount) {
+             char tmp[256];
+@@ -127,7 +127,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
+             else if(presetIdx == cur + 1) presetIdx = cur;
+             cur++;
+             dp_save_all(dirs, dirCount, curDir);
+-            dirty = true;
++            dirty = 2;
+         }
+         if(d & KEY_A) {
+             presetIdx = cur;
+@@ -149,21 +149,22 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
+                 cur = dirCount++;
+                 dp_save_all(dirs, dirCount, curDir);
+             }
+-            dirty = true;
++            dirty = 2;
+         }
+         if((d & KEY_Y) && dirCount > 1) {
+             for(int i = cur; i + 1 < dirCount; i++) memcpy(dirs[i], dirs[i + 1], 256);
+             dirCount--;
++            if(cur < presetIdx) presetIdx--;
+             if(cur >= dirCount) cur = dirCount - 1;
+             if(presetIdx >= dirCount) presetIdx = dirCount - 1;
+             snprintf(curDir, curDirSz, "%s", dirs[presetIdx]);
+             dp_save_all(dirs, dirCount, curDir);
+             changed = true;
+-            dirty = true;
++            dirty = 2;
+         }
+ 
+-        if(dirty) {
+-            dirty = false;
++        if(dirty > 0) {
++            dirty--;
+             fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
+             fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
+             char hd[64];
+diff --git a/source/font12.c b/source/font12.c
+index 44756fb..76bdfed 100644
+--- a/source/font12.c
++++ b/source/font12.c
+@@ -47,7 +47,6 @@ static inline void put_px(u8* fb, int sw, int x, int y, u8 b, u8 g, u8 r) {
+ }
+ 
+ void fb_fill_rect(gfxScreen_t scr, int x, int y, int w, int h, u32 col) {
+-    if(w <= 0 || h <= 0) return;
+     if(w <= 0 || h <= 0) return;
+     int sw = (scr == GFX_TOP) ? 400 : 320;
+     u8* fb = gfxGetFramebuffer(scr, GFX_LEFT, NULL, NULL);
+@@ -106,6 +105,10 @@ static u32 next_utf8(const char** p) {
+         *p = (const char*)(s + 2);
+         return ((c & 0x0F) << 12) | ((s[0] & 0x3F) << 6) | (s[1] & 0x3F);
+     }
++    if((c & 0xF8) == 0xF0 && (s[0] & 0xC0) == 0x80 && (s[1] & 0xC0) == 0x80 && (s[2] & 0xC0) == 0x80) {
++        *p = (const char*)(s + 3);
++        return 0xFFFD;
++    }
+     *p = (const char*)s;
+     return 0xFFFD;
+ }
+@@ -114,7 +117,6 @@ int font12_draw_text(gfxScreen_t scr, int x, int y, int maxW, u32 col, const cha
+     if(!utf8) return y;
+     int sw = (scr == GFX_TOP) ? 400 : 320;
+     if(x < 0) x = 0;
+-    if(x < 0) x = 0;
+     if(maxW <= 0 || x + maxW > sw) maxW = sw - x;
+     u8* fb = gfxGetFramebuffer(scr, GFX_LEFT, NULL, NULL);
+     if(!fb) return y;
+diff --git a/source/localsend_srv.c b/source/localsend_srv.c
+index 6718b3c..14ec664 100644
+--- a/source/localsend_srv.c
++++ b/source/localsend_srv.c
+@@ -3,6 +3,8 @@
+ #include "font12.h"
+ #include "sound.h"
+ #include "transfer_engine.h"
++#include "http_stream.h"
++#include "net_ui.h"
+ #include "settings.h"
+ #include "dir_picker.h"
+ #include <arpa/inet.h>
+@@ -28,72 +30,19 @@
+ #define LS_DIRS_FILE "sdmc:/3ds/localsend3ds_dirs.txt"
+ #define LS_MAX_DIRS 16
+ 
+-static const char* const LS_DIRS[] = {"sdmc:/LocalSend","sdmc:/","sdmc:/3ds","sdmc:/roms","sdmc:/luma/titles"};
+-#define LS_DIR_CNT (sizeof(LS_DIRS)/sizeof(LS_DIRS[0]))
+-
+ typedef struct { char id[64], name[256], token[32]; u64 size; } ls_file_t;
+ typedef struct {
+     volatile bool running; volatile bool cancelTransfer; volatile bool ciaInstallMode; Thread worker; int tcpSock, udpSock;
+     ls_file_t files[LS_MAX_FILES]; int fileCount;
+-    char dirs[LS_MAX_DIRS][256]; int dirCount;
+-    char saveDir[256]; int presetIdx; char ipStr[32], idleStatus[160];
+-    char logs[8][88]; int logCnt; u32 logSeq;
++    char saveDir[256]; char ipStr[32], idleStatus[160];
++    net_log_t log;
+     u32 peakBps, avgBps, elapsedMs; u64 startMs;
+     volatile int batchPending; volatile u64 batchLastMs;
+     te_telemetry_t tele;
+ } ls_ctx_t;
+ 
+-static void ls_log(ls_ctx_t* c, const char* msg) {
+-    if(c->logCnt < 8) { snprintf(c->logs[c->logCnt++], 88, "%s", msg); }
+-    else { memmove(c->logs[0], c->logs[1], sizeof(c->logs[0]) * 7); snprintf(c->logs[7], 88, "%s", msg); }
+-    c->logSeq++;
+-}
++static void ls_log(ls_ctx_t* c, const char* msg) { net_log_add(&c->log, msg); }
+ 
+-static void norm_dir(char* d) {
+-    if(!d[0]) { strcpy(d, "sdmc:/LocalSend"); return; }
+-    if(strncmp(d, "sdmc:/", 6) != 0) { char t[256]; snprintf(t, sizeof(t), d[0]=='/'?"sdmc:%s":"sdmc:/%s", d); snprintf(d, 256, "%s", t); }
+-    size_t l = strlen(d); while(l > 6 && d[l-1] == '/') d[--l] = '\0';
+-}
+-static void save_dir(const char* d) { mkdir("sdmc:/3ds", 0777); FILE* fp = fopen(LS_CFG_PATH, "w"); if(fp) { fprintf(fp, "%s\n", d); fclose(fp); } }
+-static void save_dirs(ls_ctx_t* c) {
+-    mkdir("sdmc:/3ds", 0777);
+-    FILE* fp = fopen(LS_DIRS_FILE, "w");
+-    if(fp) { for(int i = 0; i < c->dirCount; i++) fprintf(fp, "%s\n", c->dirs[i]); fclose(fp); }
+-    save_dir(c->saveDir);
+-}
+-static void load_dir(ls_ctx_t* c) {
+-    c->dirCount = 0;
+-    FILE* fp = fopen(LS_DIRS_FILE, "r");
+-    if(fp) {
+-        char line[256];
+-        while(c->dirCount < LS_MAX_DIRS && fgets(line, sizeof(line), fp)) {
+-            char* nl = strpbrk(line, "\r\n"); if(nl) *nl = '\0';
+-            if(!line[0]) continue;
+-            norm_dir(line);
+-            snprintf(c->dirs[c->dirCount++], 256, "%s", line);
+-        }
+-        fclose(fp);
+-    }
+-    if(c->dirCount == 0) {
+-        for(int i = 0; i < (int)LS_DIR_CNT && c->dirCount < LS_MAX_DIRS; i++)
+-            snprintf(c->dirs[c->dirCount++], 256, "%s", LS_DIRS[i]);
+-    }
+-    snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[0]);
+-    c->presetIdx = 0;
+-    FILE* cf = fopen(LS_CFG_PATH, "r");
+-    if(cf) {
+-        char cur[256] = {0};
+-        if(fgets(cur, sizeof(cur), cf)) {
+-            char* nl = strpbrk(cur, "\r\n"); if(nl) *nl = '\0';
+-            if(cur[0]) {
+-                norm_dir(cur);
+-                snprintf(c->saveDir, sizeof(c->saveDir), "%s", cur);
+-                for(int i = 0; i < c->dirCount; i++) if(strcmp(c->dirs[i], cur) == 0) { c->presetIdx = i; break; }
+-            }
+-        }
+-        fclose(cf);
+-    }
+-}
+ static void san_rel(const char* in, char* out, size_t sz) {
+     size_t j = 0;
+     for(size_t i = 0; in[i] && j + 1 < sz; i++) {
+@@ -114,7 +63,7 @@ static void send_resp(int sock, int code, const char* st, const char* ct, const
+ }
+ static void send_ann_ip(int udp, u32 ipNet, bool ann) {
+     char p[512];
+-    snprintf(p, sizeof(p), "{\"alias\":\"Nintendo 3DS (Lite)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-localsend-lite-001\",\"port\":%d,\"protocol\":\"http\",\"download\":false,\"announce\":%s}", LS_PORT, ann?"true":"false");
++    snprintf(p, sizeof(p), "{\"alias\":\"Nintendo 3DS (3DSDrop)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-3dsdrop-001\",\"port\":%d,\"protocol\":\"http\",\"download\":false,\"announce\":%s}", LS_PORT, ann?"true":"false");
+     struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(LS_PORT); a.sin_addr.s_addr = ipNet;
+     sendto(udp, p, strlen(p), 0, (struct sockaddr*)&a, sizeof(a));
+ }
+@@ -136,109 +85,6 @@ static void get_q(const char* path, const char* k, char* out, size_t sz) {
+     }
+ }
+ 
+-typedef struct {
+-    int sock; volatile bool* running; volatile bool* cancel; const u8* preBuf; int preLen, prePos;
+-    u8* rxBuf; int rxPos, rxLen, rxCap; bool isChunked, hasCL, chunkCrlf, eof, err;
+-    u64 contentRem, chunkRem;
+-} br_t;
+-
+-static bool hdr_chunked(const char* h) {
+-    for(const char* p = h; *p; ) {
+-        if(strncasecmp(p, "Transfer-Encoding:", 18)==0) {
+-            const char* e = strstr(p, "\r\n"); if(!e) e = p + strlen(p);
+-            for(const char* s = p + 18; s + 7 <= e; s++) if(strncasecmp(s, "chunked", 7)==0) return true;
+-        }
+-        const char* nl = strstr(p, "\r\n"); if(!nl) break; p = nl + 2;
+-    }
+-    return false;
+-}
+-static bool hdr_cl(const char* h, u64* out) {
+-    for(const char* p = h; *p; ) {
+-        if(strncasecmp(p, "Content-Length:", 15)==0) { *out = strtoull(p + 15, NULL, 10); return true; }
+-        const char* nl = strstr(p, "\r\n"); if(!nl) break; p = nl + 2;
+-    }
+-    return false;
+-}
+-static int ls_recv(br_t* r, u8* dst, int len) {
+-    u64 t0 = osGetTime();
+-    while(*r->running) {
+-        if(r->cancel && *r->cancel) { errno = ECANCELED; return -1; }
+-        int n = te_recv_chunk(r->sock, dst, len, r->running, 500);
+-        if(n >= 0) return n;
+-        if(errno != ETIMEDOUT) return -1;
+-        if(osGetTime() - t0 >= 8000) { errno = ETIMEDOUT; return -1; }
+-    }
+-    errno = ECANCELED; return -1;
+-}
+-static bool br_fill(br_t* r) {
+-    r->rxPos = r->rxLen = 0;
+-    if(r->prePos < r->preLen) {
+-        int n = r->preLen - r->prePos; if(n > r->rxCap) n = r->rxCap;
+-        memcpy(r->rxBuf, r->preBuf + r->prePos, (size_t)n); r->prePos += n; r->rxLen = n; return true;
+-    }
+-    if(r->cancel && *r->cancel) { r->err = true; return false; }
+-    int n = ls_recv(r, r->rxBuf, r->rxCap);
+-    if(r->cancel && *r->cancel) { r->err = true; return false; }
+-    if(n > 0) { r->rxLen = n; return true; }
+-    if(n == 0) r->eof = true; else r->err = true; return false;
+-}
+-static inline bool br_byte(br_t* r, u8* out) {
+-    if(r->rxPos < r->rxLen) { *out = r->rxBuf[r->rxPos++]; return true; }
+-    if(!br_fill(r)) { r->err = true; return false; }
+-    *out = r->rxBuf[r->rxPos++]; return true;
+-}
+-static int br_raw(br_t* r, u8* dst, u32 len) {
+-    if(!len) return 0;
+-    if(r->rxPos < r->rxLen) { u32 av = (u32)(r->rxLen - r->rxPos), tk = len < av ? len : av; memcpy(dst, r->rxBuf + r->rxPos, tk); r->rxPos += (int)tk; return (int)tk; }
+-    if(r->prePos < r->preLen) { u32 av = (u32)(r->preLen - r->prePos), tk = len < av ? len : av; memcpy(dst, r->preBuf + r->prePos, tk); r->prePos += (int)tk; return (int)tk; }
+-    if((int)len >= r->rxCap || !r->isChunked) {
+-        if(r->cancel && *r->cancel) { r->err = true; return -1; }
+-        int n = ls_recv(r, dst, (int)len);
+-        if(r->cancel && *r->cancel) { r->err = true; return -1; }
+-        if(n <= 0) { if(n < 0) r->err = true; else r->eof = true; }
+-        return n;
+-    }
+-    if(!br_fill(r)) return r->err ? -1 : 0;
+-    u32 av = (u32)r->rxLen, tk = len < av ? len : av; memcpy(dst, r->rxBuf, tk); r->rxPos = (int)tk; return (int)tk;
+-}
+-
+-static int br_read(br_t* r, u8* dst, u32 maxLen) {
+-    if(r->err) return -1;
+-    if(r->eof) return 0;
+-    if(!r->isChunked) {
+-        if(r->hasCL) {
+-            if(!r->contentRem) { r->eof = true; return 0; }
+-            u32 w = r->contentRem < maxLen ? (u32)r->contentRem : maxLen;
+-            int n = br_raw(r, dst, w);
+-            if(n > 0) { r->contentRem -= (u64)n; if(!r->contentRem) r->eof = true; return n; }
+-            r->err = true; return -1;
+-        }
+-        int n = br_raw(r, dst, maxLen); if(n == 0) r->eof = true; return n;
+-    }
+-    while(!r->eof && !r->err) {
+-        if(r->chunkRem > 0) {
+-            u32 w = r->chunkRem < maxLen ? (u32)r->chunkRem : maxLen;
+-            int n = br_raw(r, dst, w);
+-            if(n > 0) { r->chunkRem -= (u64)n; if(!r->chunkRem) r->chunkCrlf = true; return n; }
+-            r->err = true; return -1;
+-        }
+-        if(r->chunkCrlf) { u8 ch = 0; while(br_byte(r, &ch)) if(ch == '\n') break; if(r->err) return -1; r->chunkCrlf = false; }
+-        u64 sz = 0; bool got = false, ext = false; u8 ch = 0;
+-        while(br_byte(r, &ch)) {
+-            if(ch == '\n') break;
+-            if(ch == '\r') continue;
+-            if(ch == ';') { ext = true; continue; }
+-            if(!ext) {
+-                int hv = (ch>='0'&&ch<='9') ? ch-'0' : (ch>='a'&&ch<='f') ? 10+ch-'a' : (ch>='A'&&ch<='F') ? 10+ch-'A' : -1;
+-                if(hv >= 0) { sz = (sz << 4) | (u64)hv; got = true; }
+-            }
+-        }
+-        if(r->err || !got) { r->err = true; return -1; }
+-        if(!sz) { int ll = 0; while(br_byte(r, &ch)) { if(ch=='\n') { if(!ll) break; ll=0; } else if(ch!='\r') ll++; } r->eof = true; return 0; }
+-        r->chunkRem = sz;
+-    }
+-    return r->err ? -1 : 0;
+-}
+ static void handle_client(ls_ctx_t* c, int sock) {
+     te_configure_client_socket(sock);
+     char hdr[4096]; int hdrLen = 0; char* bodyStart = NULL; u64 t0 = osGetTime();
+@@ -258,20 +104,18 @@ static void handle_client(ls_ctx_t* c, int sock) {
+     int hdrBytes = (int)(bodyStart - hdr) + 4;
+     char method[16] = {0}, path[512] = {0};
+     sscanf(hdr, "%15s %511s", method, path);
+-    u64 contentLen = 0; bool hasCL = hdr_cl(hdr, &contentLen), isChunked = hdr_chunked(hdr);
++    u64 contentLen = 0; bool hasCL = http_hdr_get_content_length(hdr, bodyStart, &contentLen), isChunked = http_hdr_is_chunked(hdr, bodyStart);
+ 
+     int rxCap = (int)settings_get_ls_rx_buf_bytes();
+     u8* rxBuf = (u8*)malloc((size_t)rxCap);
+     if(!rxBuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); close(sock); return; }
+ 
+-    br_t br = {0};
+-    br.sock = sock; br.running = &c->running; br.cancel = &c->cancelTransfer; br.preBuf = (const u8*)(hdr + hdrBytes);
+-    br.preLen = hdrLen - hdrBytes; br.rxBuf = rxBuf; br.rxCap = rxCap;
+-    br.isChunked = isChunked; br.hasCL = hasCL; br.contentRem = contentLen;
++    http_stream_t br;
++    http_stream_init(&br, sock, &c->running, &c->cancelTransfer, (const u8*)(hdr + hdrBytes), hdrLen - hdrBytes, rxBuf, rxCap, isChunked, hasCL, contentLen);
+ 
+-    const char* infoJson = "{\"alias\":\"Nintendo 3DS (Lite)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-localsend-lite-001\",\"port\":53317,\"protocol\":\"http\",\"download\":false}";
++    const char* infoJson = "{\"alias\":\"Nintendo 3DS (3DSDrop)\",\"version\":\"2.1\",\"deviceModel\":\"Nintendo 3DS\",\"deviceType\":\"handheld\",\"fingerprint\":\"3ds-3dsdrop-001\",\"port\":53317,\"protocol\":\"http\",\"download\":false}";
+     if(strncmp(path, "/api/localsend/v2/info", 22)==0 || strncmp(path, "/api/localsend/v2/register", 26)==0) {
+-        u8 drain[512]; while((hasCL || isChunked) && !br.eof && !br.err && c->running) { if(br_read(&br, drain, sizeof(drain)) <= 0) break; }
++        u8 drain[512]; while((hasCL || isChunked) && !br.eof && !br.err && c->running) { if(http_stream_read(&br, drain, sizeof(drain)) <= 0) break; }
+         send_resp(sock, 200, "OK", "application/json", infoJson); free(rxBuf); close(sock); return;
+     }
+     if(strncmp(path, "/api/localsend/v2/cancel", 24)==0) {
+@@ -281,11 +125,12 @@ static void handle_client(ls_ctx_t* c, int sock) {
+         send_resp(sock, 200, "OK", "application/json", "{}"); free(rxBuf); close(sock); return;
+     }
+     if(strncmp(path, "/api/localsend/v2/prepare-upload", 32)==0) {
++        if(hasCL && contentLen > 256 * 1024) { send_resp(sock, 413, "Payload Too Large", "text/plain", "JSON too large"); free(rxBuf); close(sock); return; }
+         size_t cap = hasCL ? (size_t)contentLen + 1 : 65536;
+         char* jbuf = (char*)calloc(1, cap);
+         if(!jbuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); free(rxBuf); close(sock); return; }
+         size_t used = 0;
+-        while(used + 1 < cap && c->running) { int n = br_read(&br, (u8*)jbuf + used, (u32)(cap - 1 - used)); if(n > 0) used += (size_t)n; else break; }
++        while(used + 1 < cap && c->running) { int n = http_stream_read(&br, (u8*)jbuf + used, (u32)(cap - 1 - used)); if(n > 0) used += (size_t)n; else break; }
+         jbuf[used] = '\0';
+         json_error_t jerr; json_t* root = json_loads(jbuf, 0, &jerr); free(jbuf);
+         if(!root) { send_resp(sock, 400, "Bad Request", "text/plain", "Invalid JSON"); free(rxBuf); close(sock); return; }
+@@ -331,7 +176,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
+             if(!initBuf) { send_resp(sock, 500, "Internal Server Error", "text/plain", "OOM"); free(rxBuf); close(sock); return; }
+             while(initLen < reqBlk && c->running) {
+                 u64 _rk0 = svcGetSystemTick();
+-                int r = br_read(&br, initBuf + initLen, reqBlk - initLen);
++                int r = http_stream_read(&br, initBuf + initLen, reqBlk - initLen);
+                 initRecvTicks += (svcGetSystemTick() - _rk0);
+                 if(r > 0) initLen += (u32)r; else if(r == 0) break;
+                 else { ok = false; snprintf(errDetail, sizeof(errDetail), "Recv CIA hdr failed"); break; }
+@@ -341,13 +186,14 @@ static void handle_client(ls_ctx_t* c, int sock) {
+             }
+         }
+ 
++        c->peakBps = 0; c->avgBps = 0; c->tele.processed = 0; c->tele.total = 0; c->tele.bytesPerSec = 0; c->elapsedMs = 0; c->startMs = osGetTime();
+         te_session_t sess = {0};
+         if(ok) ok = te_session_begin_ex(&sess, &c->tele, target->name, c->saveDir, totalSize, initBuf, initLen, isCia, errDetail, sizeof(errDetail));
+         if(ok) c->tele.recvTicks += initRecvTicks;
+         free(initBuf);
+ 
+         u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
+-        c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
++       
+         u64 writtenTotal = initLen, lastTime = c->startMs; u32 bytesSince = initLen;
+         while(ok && c->running && !c->cancelTransfer) {
+             u8* slotBuf = NULL; u32 slotIdx = 0;
+@@ -356,7 +202,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
+             u32 chunkLen = 0; bool hitEof = false;
+             while(chunkLen < sessBlk && c->running && !c->cancelTransfer) {
+                 u64 _rk0 = svcGetSystemTick();
+-                int r = br_read(&br, slotBuf + chunkLen, sessBlk - chunkLen);
++                int r = http_stream_read(&br, slotBuf + chunkLen, sessBlk - chunkLen);
+                 c->tele.recvTicks += (svcGetSystemTick() - _rk0);
+                 if(r > 0) chunkLen += (u32)r; else if(r == 0) { hitEof = true; break; }
+                 else { ok = false; bool peerStop = (!c->cancelTransfer && (errno == ECONNRESET || errno == EPIPE || errno == ECONNABORTED)); snprintf(errDetail, sizeof(errDetail), c->cancelTransfer ? "已取消" : (peerStop ? "对方已取消传输" : "读取错误 %d"), errno); break; }
+@@ -377,11 +223,12 @@ static void handle_client(ls_ctx_t* c, int sock) {
+             if(c->tele.total < writtenTotal) c->tele.total = writtenTotal;
+             bytesSince += chunkLen;
+             u64 now = osGetTime();
+-            if(now - lastTime >= 500) {
+-                u32 curB = (u32)(bytesSince / ((now - lastTime) / 1000.0f));
++            u64 dtMs = (now >= lastTime) ? (now - lastTime) : 0;
++            if(dtMs >= 1000 && bytesSince >= 256 * 1024) {
++                u32 curB = (u32)((u64)bytesSince * 1000ULL / dtMs);
+                 c->tele.bytesPerSec = curB;
+-                if(curB > c->peakBps) c->peakBps = curB;
+-                if(now > c->startMs) c->avgBps = (u32)(writtenTotal / ((now - c->startMs) / 1000.0f));
++                if((now - c->startMs) >= 2000 && curB <= 4 * 1048576U && curB > c->peakBps) c->peakBps = curB;
++                if(now > c->startMs) c->avgBps = (u32)((writtenTotal * 1000ULL) / (now - c->startMs));
+                 bytesSince = 0; lastTime = now;
+             }
+         }
+@@ -449,83 +296,11 @@ static void worker_fn(void* arg) {
+         svcSleepThread(15 * 1000 * 1000LL);
+     }
+ }
+-static void dir_swkbd(ls_ctx_t* c) {
+-    int cur = c->presetIdx;
+-    if(cur < 0 || cur >= c->dirCount) cur = 0;
+-    bool dirty = true;
+-    while(aptMainLoop()) {
+-        hidScanInput(); u32 d = hidKeysDown();
+-        if(d & KEY_B) { save_dirs(c); break; }
+-        if(d & KEY_UP) { cur = (cur - 1 + c->dirCount) % c->dirCount; dirty = true; }
+-        if(d & KEY_DOWN) { cur = (cur + 1) % c->dirCount; dirty = true; }
+-        if((d & KEY_L) && cur > 0) {
+-            char tmp[256]; memcpy(tmp, c->dirs[cur], 256); memcpy(c->dirs[cur], c->dirs[cur-1], 256); memcpy(c->dirs[cur-1], tmp, 256);
+-            if(c->presetIdx == cur) c->presetIdx = cur - 1; else if(c->presetIdx == cur - 1) c->presetIdx = cur;
+-            cur--; save_dirs(c); dirty = true;
+-        }
+-        if((d & KEY_R) && cur + 1 < c->dirCount) {
+-            char tmp[256]; memcpy(tmp, c->dirs[cur], 256); memcpy(c->dirs[cur], c->dirs[cur+1], 256); memcpy(c->dirs[cur+1], tmp, 256);
+-            if(c->presetIdx == cur) c->presetIdx = cur + 1; else if(c->presetIdx == cur + 1) c->presetIdx = cur;
+-            cur++; save_dirs(c); dirty = true;
+-        }
+-        if(d & KEY_A) {
+-            c->presetIdx = cur; snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[cur]);
+-            save_dirs(c); break;
+-        }
+-        if((d & KEY_X) && c->dirCount < LS_MAX_DIRS) {
+-            SwkbdState swkbd; char buf[256] = {0};
+-            swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
+-            swkbdSetHintText(&swkbd, "输入新目录 (如 sdmc:/roms)");
+-            swkbdSetInitialText(&swkbd, "sdmc:/");
+-            swkbdSetValidation(&swkbd, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
+-            if(swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_CONFIRM && buf[0]) {
+-                norm_dir(buf);
+-                snprintf(c->dirs[c->dirCount], 256, "%s", buf);
+-                cur = c->dirCount++; save_dirs(c);
+-            }
+-            dirty = true;
+-        }
+-        if((d & KEY_Y) && c->dirCount > 1) {
+-            for(int i = cur; i + 1 < c->dirCount; i++) memcpy(c->dirs[i], c->dirs[i+1], 256);
+-            c->dirCount--;
+-            if(cur >= c->dirCount) cur = c->dirCount - 1;
+-            if(c->presetIdx >= c->dirCount) c->presetIdx = c->dirCount - 1;
+-            snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[c->presetIdx]);
+-            save_dirs(c); dirty = true;
+-        }
+-        if(dirty) {
+-            dirty = false;
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
+-            char hd[64]; snprintf(hd, sizeof(hd), "自定义目录列表 (%d/%d)", c->dirCount, LS_MAX_DIRS);
+-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), hd); fb_draw_topbar_status();
+-            int topIdx = cur >= 10 ? cur - 9 : 0;
+-            for(int i = topIdx; i < c->dirCount && i < topIdx + 10; i++) {
+-                int y = 30 + (i - topIdx) * 20;
+-                if(i == cur) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 99, 235));
+-                char line[280];
+-                snprintf(line, sizeof(line), "%s%d. %s", (i == c->presetIdx) ? "* " : "  ", i + 1, c->dirs[i]);
+-                font12_draw_text(GFX_TOP, 12, y, 376, i == cur ? RGB8(255,255,255) : RGB8(220,230,242), line);
+-            }
+-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
+-            font12_draw_text(GFX_BOTTOM, 14, 24, 292, RGB8(140, 190, 255), "目录列表操作:");
+-            font12_draw_text(GFX_BOTTOM, 14, 52, 292, RGB8(230, 236, 245),
+-                "[上/下] 选择目录\n"
+-                "[A] 设为当前保存目录\n"
+-                "[X] 添加新目录\n"
+-                "[Y] 删除选中目录\n"
+-                "[L / R] 上移 / 下移顺序\n"
+-                "[B] 保存并返回");
+-            gfxFlushBuffers();
+-            gfxSwapBuffers();
+-        }
+-        gspWaitForVBlank();
+-    }
+-}
+ 
+ void localsend_srv_run(const char* ipStr) {
+     ls_ctx_t* c = (ls_ctx_t*)calloc(1, sizeof(ls_ctx_t)); if(!c) return;
+-    c->running = true; c->ciaInstallMode = true; c->tcpSock = c->udpSock = -1;
++    net_log_init(&c->log);
++    c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1;
+     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
+     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 LocalSend 发送...");
+     dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
+@@ -568,64 +343,29 @@ void localsend_srv_run(const char* ipStr) {
+             else if(!c->tele.active) break;
+         }
+         if(!c->tele.active) {
+-            if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; ls_log(c, c->ciaInstallMode ? "[模式] CIA自动安装" : "[模式] 仅保存文件(不安装)"); needDraw = true; }
++            if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); ls_log(c, c->ciaInstallMode ? "[模式] CIA自动安装(已保存)" : "[模式] 仅保存文件(已保存)"); needDraw = true; }
+             else if(down & KEY_X) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
+             else if(down & KEY_SELECT) { settings_menu_run(); needDraw = true; botSync = 2; }
+         }
+         u64 nowMs = osGetTime();
+-        if(c->logSeq != prevLog) botSync = 2;
++        if(c->log.seq != prevLog) botSync = 2;
+         if(botSync > 0) needDraw = true;
+-        if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
++        if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
+         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
+         if(needDraw) {
+             u64 _dk0 = svcGetSystemTick();
+             needDraw = false; lastDraw = nowMs;
+-            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->logSeq;
++            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->log.seq;
+             snprintf(prevF, sizeof(prevF), "%s", c->tele.currentFile);
+             snprintf(prevSt, sizeof(prevSt), "%s", c->tele.statusText);
+             snprintf(prevId, sizeof(prevId), "%s", c->idleStatus);
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
+-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "LocalSend 接收器"); fb_draw_topbar_status();
+-            u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
+-            char t[1024];
+-            snprintf(t, sizeof(t),
+-                "地址: %s:%d   目录: %s\n"
+-                "状态: %s   [CIA:%s]\n"
+-                "文件: %s\n"
+-                "进度: %.2f / %.2f MiB (%.1f%%)\n"
+-                "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
+-                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
+-                "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
+-                c->ipStr, LS_PORT, c->saveDir,
+-                c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存",
+-                c->tele.currentFile[0] ? c->tele.currentFile : "-",
+-                c->tele.processed/1048576.0, c->tele.total/1048576.0,
+-                c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
+-                c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
+-                (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
+-                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
+-                (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
+-                _hu / 1048576.0, _hf / 1048576.0);
+-            int _ty = font12_draw_text(GFX_TOP, 12, 32, 376, RGB8(230, 236, 245), t);
+-            if(g_settings.netPerfDebug) {
+-                char _pl[128];
+-                snprintf(_pl, sizeof(_pl), "打点: 收%.2fs 写%.2fs 等%.2fs 刷%.2fs",
+-                    (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.waitTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.drawTicks / (double)SYSCLOCK_ARM11);
+-                font12_draw_text(GFX_TOP, 12, _ty + 2, 376, RGB8(147, 197, 253), _pl);
+-            }
+-            fb_draw_progress(GFX_TOP, 12, 204, 376, 20, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
+-
++            char l1[320], l2[256];
++            snprintf(l1, sizeof(l1), "地址: %s:%d   目录: %s", c->ipStr, LS_PORT, c->saveDir);
++            snprintf(l2, sizeof(l2), "状态: %s   [CIA:%s]", c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存");
++            net_ui_draw_top("LocalSend 接收器", RGB8(32, 82, 136), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
+             if(botSync > 0) {
+-            botSync--;
+-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
+-            font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(140, 190, 255), "操作日志:");
+-            int ly = 32;
+-            for(int i = 0; i < c->logCnt && ly < 192; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
+-            font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
++                botSync--;
++                net_ui_draw_bottom(&c->log, RGB8(140, 190, 255), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
+             }
+             gfxFlushBuffers();
+             gfxSwapBuffers();
+diff --git a/source/main.c b/source/main.c
+index f79797f..bb83c43 100644
+--- a/source/main.c
++++ b/source/main.c
+@@ -35,6 +35,8 @@ static bool patch_am_pid(void) {
+ }
+ 
+ static void* s_socBuf = NULL;
++static bool s_amOk = false, s_cfguOk = false, s_acOk = false, s_mcuOk = false, s_socOk = false;
++static bool s_dashDirty = true;
+ 
+ static Result init_services(void) {
+     APT_CheckNew3DS(&s_isN3ds);
+@@ -51,21 +53,36 @@ static Result init_services(void) {
+     }
+     svcCloseHandle(tmp);
+ 
+-    if(R_FAILED(res = amInit()) || R_FAILED(res = cfguInit()) || R_FAILED(res = acInit()) || R_FAILED(res = mcuHwcInit()) || R_FAILED(res = socInit(s_socBuf, socSz))) {
+-        return res;
+-    }
++    if(R_FAILED(res = amInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
++    s_amOk = true;
++    if(R_FAILED(res = cfguInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
++    s_cfguOk = true;
++    if(R_FAILED(res = acInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
++    s_acOk = true;
++    if(R_FAILED(res = mcuHwcInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
++    s_mcuOk = true;
++    if(R_FAILED(res = socInit(s_socBuf, socSz))) { free(s_socBuf); s_socBuf = NULL; return res; }
++    s_socOk = true;
+     return 0;
+ }
+ 
+-static void refresh_local_ip(char* ipStr, size_t sz) {
+-    u32 wip = gethostid();
+-    if(wip == 0 || wip == htonl(INADDR_LOOPBACK)) {
+-        u32 t = 0;
+-        if(R_SUCCEEDED(ACU_GetWifiStatus(&t)) && t) wip = t;
+-    }
+-    if(wip != 0 && wip != htonl(INADDR_LOOPBACK)) {
++static void refresh_local_net(char* ipStr, size_t ipSz, char* ssidStr, size_t ssidSz) {
++    u32 wifiSt = 0;
++    bool hasWifi = R_SUCCEEDED(ACU_GetWifiStatus(&wifiSt)) && wifiSt != 0;
++    u32 wip = hasWifi ? gethostid() : 0;
++    if(hasWifi && wip != 0 && wip != htonl(INADDR_LOOPBACK)) {
+         struct in_addr ia = { .s_addr = wip };
+-        snprintf(ipStr, sz, "%s", inet_ntoa(ia));
++        snprintf(ipStr, ipSz, "%s", inet_ntoa(ia));
++        char rawSsid[33] = {0};
++        if(R_SUCCEEDED(ACU_GetSSID(rawSsid)) && rawSsid[0] != '\0') {
++            rawSsid[32] = '\0';
++            snprintf(ssidStr, ssidSz, "%s", rawSsid);
++        } else {
++            snprintf(ssidStr, ssidSz, "已连接");
++        }
++    } else {
++        snprintf(ipStr, ipSz, "0.0.0.0");
++        snprintf(ssidStr, ssidSz, "未连接");
+     }
+ }
+ 
+@@ -81,24 +98,30 @@ static void load_default_dir(char* out, size_t sz) {
+         fclose(fp);
+     }
+ }
+-static void draw_top_dashboard(const char* ipStr, Result srvRes, int sel) {
+-    FS_ArchiveResource ri = {0}; double totG = 0, freeG = 0, usedG = 0; float ratio = 0.0f;
+-    if(R_SUCCEEDED(FSUSER_GetArchiveResource(&ri, SYSTEM_MEDIATYPE_SD)) && ri.totalClusters > 0) {
+-        totG = ((double)ri.totalClusters * ri.clusterSize) / 1073741824.0;
+-        freeG = ((double)ri.freeClusters * ri.clusterSize) / 1073741824.0;
+-        usedG = totG - freeG; ratio = (float)(usedG / totG);
++static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result srvRes, int sel) {
++    static double totG = 0, freeG = 0, usedG = 0;
++    static float ratio = 0.0f;
++    static char defDir[128] = "sdmc:/LocalSend";
++    if(s_dashDirty) {
++        s_dashDirty = false;
++        FS_ArchiveResource ri = {0};
++        if(R_SUCCEEDED(FSUSER_GetArchiveResource(&ri, SYSTEM_MEDIATYPE_SD)) && ri.totalClusters > 0) {
++            totG = ((double)ri.totalClusters * ri.clusterSize) / 1073741824.0;
++            freeG = ((double)ri.freeClusters * ri.clusterSize) / 1073741824.0;
++            usedG = totG - freeG; ratio = (float)(usedG / totG);
++        }
++        load_default_dir(defDir, sizeof(defDir));
+     }
+-    char defDir[128]; load_default_dir(defDir, sizeof(defDir));
+     bool online = (strcmp(ipStr, "0.0.0.0") != 0);
+     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
+     fb_fill_rect(GFX_TOP, 0, 0, 400, 26, RGB8(36, 78, 130));
+-    font12_draw_text(GFX_TOP, 12, 7, 200, RGB8(255, 255, 255), "LocalSend 3DS Lite");
++    font12_draw_text(GFX_TOP, 12, 7, 200, RGB8(255, 255, 255), "3DSDrop");
+     fb_draw_topbar_status();
+     fb_fill_rect(GFX_TOP, 12, 36, 376, 54, RGB8(24, 30, 42));
+     fb_draw_rect_outline(GFX_TOP, 12, 36, 376, 54, RGB8(45, 55, 75));
+     char l1[128], l2[128];
+-    snprintf(l1, sizeof(l1), "Wi-Fi: %s   IP: %s", online ? "已连接" : "未连接", ipStr);
+-    snprintf(l2, sizeof(l2), "机型: %s%s", s_isN3ds ? "New 3DS (804MHz)" : "Old 3DS", R_FAILED(srvRes) ? "   [CIA权限受限]" : "");
++    snprintf(l1, sizeof(l1), "Wi-Fi: %s", online ? ssidStr : "未连接");
++    snprintf(l2, sizeof(l2), "IP: %s%s", ipStr, R_FAILED(srvRes) ? "   [CIA权限受限]" : "");
+     font12_draw_text(GFX_TOP, 22, 45, 356, online ? RGB8(110, 231, 183) : RGB8(251, 191, 36), l1);
+     font12_draw_text(GFX_TOP, 22, 66, 356, RGB8(210, 220, 235), l2);
+     fb_fill_rect(GFX_TOP, 12, 100, 376, 56, RGB8(24, 30, 42));
+@@ -127,14 +150,14 @@ int main(int argc, char* argv[]) {
+     APT_SetAppCpuTimeLimit(30);
+     AM_InitializeExternalTitleDatabase(false);
+ 
+-    char ipStr[32] = "0.0.0.0";
+-    refresh_local_ip(ipStr, sizeof(ipStr));
++    char ipStr[32] = "0.0.0.0", ssidStr[40] = "未连接";
++    refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr));
+ 
+     int sel = 0; bool redraw = true, redrawTop = true; u64 lastTick = 0;
+     while(aptMainLoop()) {
+         hidScanInput(); u32 down = hidKeysDown();
+         if(down & KEY_START) break;
+-        if(down & KEY_SELECT) { settings_menu_run(); redraw = true; redrawTop = true; }
++        if(down & KEY_SELECT) { settings_menu_run(); s_dashDirty = true; redraw = true; redrawTop = true; }
+         if(down & KEY_UP) { sel = (sel + 3) % 4; redraw = true; redrawTop = true; }
+         if(down & KEY_DOWN) { sel = (sel + 1) % 4; redraw = true; redrawTop = true; }
+         if(down & KEY_TOUCH) {
+@@ -145,7 +168,7 @@ int main(int argc, char* argv[]) {
+             else if(tp.py >= 152 && tp.py <= 190) { sel = 3; down |= KEY_A; }
+         }
+         if(down & KEY_A) {
+-            refresh_local_ip(ipStr, sizeof(ipStr));
++            refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr));
+             if(sel == 0) localsend_srv_run(ipStr);
+             else if(sel == 1) web_srv_run(ipStr);
+             else if(sel == 2) cia_browser_run();
+@@ -153,10 +176,10 @@ int main(int argc, char* argv[]) {
+             gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
+             redraw = true; redrawTop = true;
+         }
+-        if(osGetTime() - lastTick >= 5000) { refresh_local_ip(ipStr, sizeof(ipStr)); redrawTop = true; lastTick = osGetTime(); }
++        if(osGetTime() - lastTick >= 5000) { refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr)); redrawTop = true; lastTick = osGetTime(); }
+         if(redraw || redrawTop) {
+             redraw = false; redrawTop = false;
+-            draw_top_dashboard(ipStr, srvRes, sel);
++            draw_top_dashboard(ipStr, ssidStr, srvRes, sel);
+ 
+             fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
+ 
+@@ -174,7 +197,7 @@ int main(int argc, char* argv[]) {
+ 
+             fb_fill_rect(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(180,83,9) : RGB8(32,39,54));
+             fb_draw_rect_outline(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(253,186,116) : RGB8(58,68,90));
+-            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge");
++            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge 接收器");
+ 
+             font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), "[SELECT] 设置   [START] 退出程序");
+             gfxFlushBuffers();
+@@ -183,8 +206,12 @@ int main(int argc, char* argv[]) {
+         gspWaitForVBlank();
+     }
+ 
+-    if(s_socBuf) { socExit(); free(s_socBuf); }
+-    mcuHwcExit(); acExit(); cfguExit(); amExit();
++    if(s_socOk) socExit();
++    if(s_socBuf) { free(s_socBuf); s_socBuf = NULL; }
++    if(s_mcuOk) mcuHwcExit();
++    if(s_acOk) acExit();
++    if(s_cfguOk) cfguExit();
++    if(s_amOk) amExit();
+     sound_exit(); font12_exit(); romfsExit(); gfxExit();
+     return 0;
+ }
+diff --git a/source/settings.c b/source/settings.c
+index 4eb53af..a31bd34 100644
+--- a/source/settings.c
++++ b/source/settings.c
+@@ -33,6 +33,7 @@ const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT] = {
+ const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT] = {
+     16 * 1024, 32 * 1024, 64 * 1024, 128 * 1024, 256 * 1024
+ };
++const u8 g_cfgZlibLevelVals[CFG_ZLVL_COUNT] = { 0, 1, 3, 6, 9 };
+ 
+ /* ================= 显示标签表 ================= */
+ static const char* const s_lblBool[2]                  = { "关", "开" };
+@@ -50,6 +51,7 @@ static const char* const s_lblNetSlots[CFG_NSLOT_COUNT]= { "0槽(直通)", "2槽
+ static const char* const s_lblNetBatch[CFG_NBATCH_COUNT]= { "关闭", "512K", "1M", "2M", "4M" };
+ static const char* const s_lblZlibMode[2]              = { "关(直通)", "开(zlib)" };
+ static const char* const s_lblZlibIn[CFG_ZIN_COUNT]    = { "16K", "32K", "64K", "128K", "256K" };
++static const char* const s_lblZlibLvl[CFG_ZLVL_COUNT]  = { "0(关)", "1(极速)", "3(低)", "6(默认)", "9(高)" };
+ 
+ app_settings_t g_settings;
+ 
+@@ -100,18 +102,20 @@ void settings_fill_defaults(app_settings_t* cfg) {
+     cfg->localDblBuf        = n3ds ? 1 : 0;
+     cfg->localPrefetch      = n3ds ? CFG_PF_CORE2 : CFG_PF_OFF;
+     cfg->localPrefetchSlots = CFG_PF_SLOT_1;
+-    cfg->localFsPrioIdx     = CFG_FS_PRIO_HIGH;
++    cfg->localFsPrioIdx     = n3ds ? CFG_FS_PRIO_MAX : CFG_FS_PRIO_HIGH;
+     cfg->localRefreshIdx    = CFG_REF_1S;
++    cfg->ciaInstallMode     = 1;
+ 
+     cfg->netPerfDebug       = 0;
+     cfg->netSocBufIdx       = CFG_SOC_2M;
+     cfg->netSockBufIdx      = CFG_SOCK_32K;
+-    cfg->netLsRxBufIdx      = CFG_LSRX_32K;
+-    cfg->netBlkIdx          = n3ds ? CFG_NBLK_512K : CFG_NBLK_256K;
++    cfg->netLsRxBufIdx      = n3ds ? CFG_LSRX_128K : CFG_LSRX_32K;
++    cfg->netBlkIdx          = n3ds ? CFG_NBLK_1M : CFG_NBLK_256K;
+     cfg->netSlotsIdx        = n3ds ? CFG_NSLOT_8 : CFG_NSLOT_4;
+-    cfg->netBatchIdx        = n3ds ? CFG_NBATCH_1M : CFG_NBATCH_512K;
++    cfg->netBatchIdx        = n3ds ? CFG_NBATCH_2M : CFG_NBATCH_512K;
+     cfg->netBridgeZlib      = 0;
+     cfg->netZlibInIdx       = CFG_ZIN_32K;
++    cfg->netZlibLevelIdx    = CFG_ZLVL_6;
+ }
+ 
+ void settings_clamp(app_settings_t* cfg) {
+@@ -123,6 +127,7 @@ void settings_clamp(app_settings_t* cfg) {
+     cfg->localPrefetchSlots = clamp_u8(cfg->localPrefetchSlots, CFG_PF_SLOT_COUNT);
+     cfg->localFsPrioIdx     = clamp_u8(cfg->localFsPrioIdx, CFG_FS_PRIO_COUNT);
+     cfg->localRefreshIdx    = clamp_u8(cfg->localRefreshIdx, CFG_REF_COUNT);
++    cfg->ciaInstallMode     = clamp_u8(cfg->ciaInstallMode, 2);
+ 
+     cfg->netPerfDebug       = clamp_u8(cfg->netPerfDebug, 2);
+     cfg->netSocBufIdx       = clamp_u8(cfg->netSocBufIdx, CFG_SOC_COUNT);
+@@ -133,6 +138,7 @@ void settings_clamp(app_settings_t* cfg) {
+     cfg->netBatchIdx        = clamp_u8(cfg->netBatchIdx, CFG_NBATCH_COUNT);
+     cfg->netBridgeZlib      = clamp_u8(cfg->netBridgeZlib, 2);
+     cfg->netZlibInIdx       = clamp_u8(cfg->netZlibInIdx, CFG_ZIN_COUNT);
++    cfg->netZlibLevelIdx    = clamp_u8(cfg->netZlibLevelIdx, CFG_ZLVL_COUNT);
+ }
+ 
+ void settings_init(void) {
+@@ -151,6 +157,7 @@ void settings_init(void) {
+         else if(strcmp(key, "localPrefetchSlots") == 0) g_settings.localPrefetchSlots = (u8)val;
+         else if(strcmp(key, "localFsPrioIdx") == 0) g_settings.localFsPrioIdx = (u8)val;
+         else if(strcmp(key, "localRefreshIdx") == 0) g_settings.localRefreshIdx = (u8)val;
++        else if(strcmp(key, "ciaInstallMode") == 0) g_settings.ciaInstallMode = (u8)val;
+         else if(strcmp(key, "netPerfDebug") == 0) g_settings.netPerfDebug = (u8)val;
+         else if(strcmp(key, "netSocBufIdx") == 0) g_settings.netSocBufIdx = (u8)val;
+         else if(strcmp(key, "netSockBufIdx") == 0) g_settings.netSockBufIdx = (u8)val;
+@@ -160,6 +167,7 @@ void settings_init(void) {
+         else if(strcmp(key, "netBatchIdx") == 0) g_settings.netBatchIdx = (u8)val;
+         else if(strcmp(key, "netBridgeZlib") == 0) g_settings.netBridgeZlib = (u8)val;
+         else if(strcmp(key, "netZlibInIdx") == 0) g_settings.netZlibInIdx = (u8)val;
++        else if(strcmp(key, "netZlibLevelIdx") == 0) g_settings.netZlibLevelIdx = (u8)val;
+     }
+     fclose(fp);
+     settings_clamp(&g_settings);
+@@ -178,6 +186,7 @@ bool settings_save(void) {
+         "localPrefetchSlots=%u\n"
+         "localFsPrioIdx=%u\n"
+         "localRefreshIdx=%u\n"
++        "ciaInstallMode=%u\n"
+         "netPerfDebug=%u\n"
+         "netSocBufIdx=%u\n"
+         "netSockBufIdx=%u\n"
+@@ -186,7 +195,8 @@ bool settings_save(void) {
+         "netSlotsIdx=%u\n"
+         "netBatchIdx=%u\n"
+         "netBridgeZlib=%u\n"
+-        "netZlibInIdx=%u\n",
++        "netZlibInIdx=%u\n"
++        "netZlibLevelIdx=%u\n",
+         g_settings.localPerfDebug,
+         g_settings.localBlkIdx,
+         g_settings.localDblBuf,
+@@ -194,6 +204,7 @@ bool settings_save(void) {
+         g_settings.localPrefetchSlots,
+         g_settings.localFsPrioIdx,
+         g_settings.localRefreshIdx,
++        g_settings.ciaInstallMode,
+         g_settings.netPerfDebug,
+         g_settings.netSocBufIdx,
+         g_settings.netSockBufIdx,
+@@ -202,7 +213,8 @@ bool settings_save(void) {
+         g_settings.netSlotsIdx,
+         g_settings.netBatchIdx,
+         g_settings.netBridgeZlib,
+-        g_settings.netZlibInIdx
++        g_settings.netZlibInIdx,
++        g_settings.netZlibLevelIdx
+     );
+     fclose(fp);
+     return true;
+@@ -281,6 +293,7 @@ bool settings_menu_run(void) {
+         { "合批写入上限", "合并连续槽位批量写盘上限(关闭/512K~4M)", &tmp.netBatchIdx, CFG_NBATCH_COUNT, s_lblNetBatch },
+         { "Bridge zlib压缩", "CIA Bridge HTTP压缩开关(需电脑端支持gzip响应)", &tmp.netBridgeZlib, 2, s_lblZlibMode },
+         { "zlib 输入缓冲", "开启zlib时的zIn解压输入缓冲大小(16K~256K)", &tmp.netZlibInIdx, CFG_ZIN_COUNT, s_lblZlibIn },
++        { "zlib 压缩等级", "传给电脑端 CIA Bridge 的压缩等级(0关/1/3/6/9)", &tmp.netZlibLevelIdx, CFG_ZLVL_COUNT, s_lblZlibLvl },
+     };
+ 
+     const int localCnt = (int)(sizeof(localItems) / sizeof(localItems[0]));
+@@ -364,8 +377,9 @@ bool settings_menu_run(void) {
+                 fb_draw_rect_outline(GFX_TOP, 204, 28, 186, 18, tab == 1 ? RGB8(110, 231, 183) : RGB8(58, 68, 90));
+                 font12_draw_text(GFX_TOP, 248, 31, 140, RGB8(255, 255, 255), "网络传输 (R)");
+ 
++                int step = (cnt > 9) ? 18 : 20;
+                 for(int i = 0; i < cnt; i++) {
+-                    int y = 50 + i * 20;
++                    int y = 50 + i * step;
+                     bool sel = (i == cur);
+                     if(sel) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 62, 105));
+                     font12_draw_text(GFX_TOP, 14, y, 165, sel ? RGB8(255, 255, 255) : RGB8(215, 225, 238), items[i].name);
+diff --git a/source/settings.h b/source/settings.h
+index 2370b2f..e0e1794 100644
+--- a/source/settings.h
++++ b/source/settings.h
+@@ -123,6 +123,15 @@ enum {
+     CFG_ZIN_COUNT
+ };
+ 
++enum {
++    CFG_ZLVL_0 = 0,
++    CFG_ZLVL_1,
++    CFG_ZLVL_3,
++    CFG_ZLVL_6,
++    CFG_ZLVL_9,
++    CFG_ZLVL_COUNT
++};
++
+ /* ================= 档位数值表 ================= */
+ extern const u32 g_cfgLocalBlkBytes[CFG_LBLK_COUNT];
+ extern const u32 g_cfgPrefetchSlots[CFG_PF_SLOT_COUNT];
+@@ -136,6 +145,7 @@ extern const u32 g_cfgNetBlkBytes[CFG_NBLK_COUNT];
+ extern const u32 g_cfgNetSlotCounts[CFG_NSLOT_COUNT];
+ extern const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT];
+ extern const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT];
++extern const u8 g_cfgZlibLevelVals[CFG_ZLVL_COUNT];
+ 
+ /* ================= 全局配置结构体 ================= */
+ typedef struct {
+@@ -147,6 +157,7 @@ typedef struct {
+     u8 localPrefetchSlots; /* 0:1槽 / 1:2槽 */
+     u8 localFsPrioIdx;     /* 0..3 -> 默认/-8/-16/-24 */
+     u8 localRefreshIdx;    /* 0:1s / 1:不刷新 */
++    u8 ciaInstallMode;     /* 0:仅保存 / 1:自动安装 */
+ 
+     /* 网络块 */
+     u8 netPerfDebug;       /* 0:关 / 1:开（网络调试打点） */
+@@ -157,7 +168,8 @@ typedef struct {
+     u8 netSlotsIdx;        /* 0..6 -> 0/2/4/8/16/24/32槽 */
+     u8 netBatchIdx;        /* 0..4 -> 关闭/512K/1M/2M/4M */
+     u8 netBridgeZlib;      /* 0:关(直通) / 1:开(zlib) */
+-    u8 netZlibInIdx;       /* 0..4 -> 16K..256K */
++    u8 netZlibInIdx;
++    u8 netZlibLevelIdx;       /* 0..4 -> 16K..256K */
+ } app_settings_t;
+ 
+ extern app_settings_t g_settings;
+diff --git a/source/sound.c b/source/sound.c
+index 6cea8a1..74c463c 100644
+--- a/source/sound.c
++++ b/source/sound.c
+@@ -24,7 +24,7 @@ void sound_init(void) {
+     if(s_ready || R_FAILED(ndspInit())) return;
+     s_okBuf = (s16*)linearAlloc(SND_OK_LEN * sizeof(s16));
+     s_errBuf = (s16*)linearAlloc(SND_ERR_LEN * sizeof(s16));
+-    if(!s_okBuf || !s_errBuf) { sound_exit(); return; }
++    if(!s_okBuf || !s_errBuf) { sound_exit(); ndspExit(); return; }
+     fill_tone(s_okBuf, SND_OK_N1, 880.0f, 0.45f);
+     fill_tone(s_okBuf + SND_OK_N1, SND_OK_N2, 1318.5f, 0.45f);
+     fill_tone(s_errBuf, SND_ERR_LEN, 330.0f, 0.50f);
+diff --git a/source/transfer_engine.c b/source/transfer_engine.c
+index c81650a..01d5e81 100644
+--- a/source/transfer_engine.c
++++ b/source/transfer_engine.c
+@@ -284,29 +284,40 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
+         }
+     } else {
+         bool sawMemFail = false, sawThFail = false;
+-        for(int si = (int)slotIdx; si >= CFG_NSLOT_2; si--) {
+-            u32 slots = g_cfgNetSlotCounts[si];
+-            s->storage = (u8*)memalign(0x1000, (size_t)slots * s->blockSize);
+-            if(!s->storage) { sawMemFail = true; continue; }
+-            s->slotCount = slots;
+-            s->writerThread = threadCreate(writer_thread_fn, s, 0x10000, 0x20, 0, false);
+-            if(s->writerThread) {
+-                s->asyncEnabled = true;
+-                if(tele) tele->queueSlots = slots;
+-                break;
++        u32 origBlk = s->blockSize;
++        u32 curBlk = origBlk;
++        while(!s->asyncEnabled) {
++            for(int si = (int)slotIdx; si >= CFG_NSLOT_2; si--) {
++                u32 slots = g_cfgNetSlotCounts[si];
++                s->storage = (u8*)memalign(0x1000, (size_t)slots * curBlk);
++                if(!s->storage) { sawMemFail = true; continue; }
++                s->blockSize = curBlk;
++                s->slotCount = slots;
++                s->writerThread = threadCreate(writer_thread_fn, s, 0x10000, 0x20, 0, false);
++                if(s->writerThread) {
++                    s->asyncEnabled = true;
++                    if(tele) tele->queueSlots = slots;
++                    break;
++                }
++                sawThFail = true;
++                free(s->storage); s->storage = NULL; s->slotCount = 0;
+             }
+-            sawThFail = true;
+-            free(s->storage); s->storage = NULL; s->slotCount = 0;
++            if(s->asyncEnabled || curBlk <= 128 * 1024) break;
++            curBlk /= 2;
+         }
+ 
+         if(s->asyncEnabled) {
++            if(s->blockSize < origBlk) {
++                fb_report_add(&rep, "单块:%luK->%luK(连续内存不足)",
++                    (unsigned long)(origBlk / 1024), (unsigned long)(s->blockSize / 1024));
++            }
+             if(s->slotCount < reqSlots) {
+                 fb_report_add(&rep, "槽位:%lu->%lu(%s)",
+                     (unsigned long)reqSlots, (unsigned long)s->slotCount,
+                     (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
+             }
+         } else {
+-            /* 16/8/4/2 全失败 -> 逐级回落到 0槽(直通) */
++            s->blockSize = origBlk;
+             if(!alloc_direct_block(s, &rep)) {
+                 snprintf(errOut, errSize, "Slot OOM (0槽128K失败)");
+                 te_session_end(s, false, totalSize, errOut, errSize);
+diff --git a/source/web_srv.c b/source/web_srv.c
+index 54aeb7e..be3bf87 100755
+--- a/source/web_srv.c
++++ b/source/web_srv.c
+@@ -2,6 +2,7 @@
+ #include "cia_install.h"
+ #include "font12.h"
+ #include "transfer_engine.h"
++#include "net_ui.h"
+ #include "settings.h"
+ #include <arpa/inet.h>
+ #include <errno.h>
+@@ -18,7 +19,7 @@
+ 
+ #define WEB_PORT 8080
+ #define WEB_SEND_CHUNK (16 * 1024)
+-#define WEB_FIRST_BYTE_MS 10000
++#define WEB_FIRST_BYTE_MS 1500
+ #define WEB_IDLE_MS 30000
+ 
+ typedef struct {
+@@ -29,24 +30,26 @@ typedef struct {
+     char ipStr[32];
+     char idleStatus[160];
+     char lastReq[160];
+-    char logs[8][88]; int logCnt; u32 logSeq;
++    net_log_t log;
+     u32 peakBps, avgBps, elapsedMs; u64 startMs;
+     FS_Archive sdmcArch;
+     te_telemetry_t tele;
+ } web_ctx_t;
+ 
+-static void web_log(web_ctx_t* c, const char* msg) {
+-    if(c->logCnt < 8) { snprintf(c->logs[c->logCnt++], 88, "%s", msg); }
+-    else { memmove(c->logs[0], c->logs[1], sizeof(c->logs[0]) * 7); snprintf(c->logs[7], 88, "%s", msg); }
+-    c->logSeq++;
+-}
+-typedef struct _web_dummy_ignore {
+-int _d; } _web_dummy_t;
++static void web_log(web_ctx_t* c, const char* msg) { net_log_add(&c->log, msg); }
+ 
+ static void sock_close_gentle(int sock) {
+     if(sock >= 0) {
+         shutdown(sock, SHUT_WR);
+-        svcSleepThread(30 * 1000000LL);
++        u64 t0 = osGetTime();
++        char drain[64];
++        while(osGetTime() - t0 < 50) {
++            struct pollfd pfd = { .fd = sock, .events = POLLIN };
++            int r = poll(&pfd, 1, 10);
++            if(r > 0) {
++                if(recv(sock, drain, sizeof(drain), 0) <= 0) break;
++            } else if(r < 0) break;
++        }
+         close(sock);
+     }
+ }
+@@ -161,20 +164,25 @@ static void san_sd(const char* in, char* out, size_t sz) {
+     snprintf(out, sz, "%s", tmp);
+ }
+ 
+-static void send_r(web_ctx_t* c, int sock, int code, const char* st, const char* ct, const void* body, size_t blen) {
++static void send_r_ex(web_ctx_t* c, int sock, int code, const char* st, const char* ct, const void* body, size_t blen, bool keepAlive) {
+     char h[512];
+     int n = snprintf(h, sizeof(h),
+         "HTTP/1.1 %d %s\r\n"
+         "Content-Type: %s\r\n"
+         "Content-Length: %u\r\n"
+         "Cache-Control: no-store\r\n"
+-        "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n\r\n",
+-        code, st, ct, (unsigned)blen);
++        "%s\r\n",
++        code, st, ct, (unsigned)blen,
++        keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n" : "Connection: close\r\n");
+     if(n > 0 && sock_send_all(sock, h, (size_t)n, &c->running, NULL)) {
+         if(body && blen > 0) sock_send_all(sock, body, blen, &c->running, NULL);
+     }
+ }
+ 
++static void send_r(web_ctx_t* c, int sock, int code, const char* st, const char* ct, const void* body, size_t blen) {
++    send_r_ex(c, sock, code, st, ct, body, blen, false);
++}
++
+ static void send_romfs(web_ctx_t* c, int sock, const char* path, const char* ct, bool cache) {
+     FILE* fp = fopen(path, "rb");
+     if(!fp) { send_r(c, sock, 404, "Not Found", "text/plain", "Not Found", 9); return; }
+@@ -188,7 +196,7 @@ static void send_romfs(web_ctx_t* c, int sock, const char* path, const char* ct,
+         "Content-Type: %s\r\n"
+         "Content-Length: %ld\r\n"
+         "Cache-Control: %s\r\n"
+-        "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n\r\n",
++        "Connection: close\r\n\r\n",
+         ct, sz, cache ? "max-age=3600" : "no-store");
+     if(n > 0 && sock_send_all(sock, h, (size_t)n, &c->running, NULL)) {
+         u8* buf = (u8*)malloc(16 * 1024);
+@@ -245,13 +253,19 @@ static void handle_web(web_ctx_t* c, int sock) {
+     path[plen] = '\0';
+     snprintf(c->lastReq, sizeof(c->lastReq), "%s %s", method, url);
+ 
+-    bool keepAlive = true;
++    bool keepAlive = false;
+     u64 contentLen = 0;
+-    for(const char* p = hdr; *p; ) {
+-        if(strncasecmp(p, "Content-Length:", 15) == 0) contentLen = strtoull(p + 15, NULL, 10);
+-        else if(strncasecmp(p, "Connection:", 11) == 0 && (strstr(p, "close") || strstr(p, "Close"))) keepAlive = false;
++    for(const char* p = hdr; p < bodyStart; ) {
+         const char* nl = strstr(p, "\r\n");
+-        if(!nl) break;
++        const char* lineEnd = (nl && nl < bodyStart) ? nl : bodyStart;
++        if(strncasecmp(p, "Content-Length:", 15) == 0) {
++            contentLen = strtoull(p + 15, NULL, 10);
++        } else if(strncasecmp(p, "Connection:", 11) == 0) {
++            for(const char* s = p + 11; s + 5 <= lineEnd; s++) {
++                if(strncasecmp(s, "close", 5) == 0) { keepAlive = false; break; }
++            }
++        }
++        if(!nl || nl >= bodyStart) break;
+         p = nl + 2;
+     }
+ 
+@@ -343,25 +357,29 @@ static void handle_web(web_ctx_t* c, int sock) {
+                R_FAILED(make_u16(&fsp, u16b, 512, p)) || R_FAILED(FSUSER_OpenFile(&fh, arch, fsp, FS_OPEN_READ, 0)) ||
+                R_FAILED(FSFILE_GetSize(fh, &fsz))) {
+                 if(fh) FSFILE_Close(fh);
+-                if(arch)             aptSetSleepAllowed(true);
+-                else { send_r(c, sock, 404, "Not Found", "text/plain", "Not Found", 9); }
+-            }
+-            char rh[256];
+-            int hn = snprintf(rh, sizeof(rh), "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %llu\r\nConnection: keep-alive\r\n\r\n", (unsigned long long)fsz);
+-            if(hn > 0 && sock_send_all(sock, rh, (size_t)hn, &c->running, &c->cancelTransfer)) {
+-                u8* db = (u8*)memalign(0x1000, 32 * 1024);
+-                if(db) {
+-                    u64 off = 0;
+-                    while(off < fsz && c->running) {
+-                        u32 w = (fsz - off > 32*1024) ? 32*1024 : (u32)(fsz - off), g = 0;
+-                        if(R_FAILED(FSFILE_Read(fh, &g, off, db, w)) || !g) break;
+-                        if(!sock_send_all(sock, db, g, &c->running, &c->cancelTransfer)) break;
+-                        off += g;
++                if(arch) FSUSER_CloseArchive(arch);
++                send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive);
++            } else {
++                char rh[256];
++                int hn = snprintf(rh, sizeof(rh),
++                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %llu\r\nConnection: %s\r\n\r\n",
++                    (unsigned long long)fsz, keepAlive ? "keep-alive" : "close");
++                u64 off = 0;
++                if(hn > 0 && sock_send_all(sock, rh, (size_t)hn, &c->running, &c->cancelTransfer)) {
++                    u8* db = (u8*)memalign(0x1000, 32 * 1024);
++                    if(db) {
++                        while(off < fsz && c->running) {
++                            u32 w = (fsz - off > 32*1024) ? 32*1024 : (u32)(fsz - off), g = 0;
++                            if(R_FAILED(FSFILE_Read(fh, &g, off, db, w)) || !g) break;
++                            if(!sock_send_all(sock, db, g, &c->running, &c->cancelTransfer)) break;
++                            off += g;
++                        }
++                        free(db);
+                     }
+-                    free(db);
+                 }
++                if(off < fsz) keepAlive = false;
++                FSFILE_Close(fh); FSUSER_CloseArchive(arch);
+             }
+-            FSFILE_Close(fh); FSUSER_CloseArchive(arch);
+         }
+         else { send_r(c, sock, 404, "Not Found", "text/plain", "Not Found", 9); }
+     }
+@@ -398,17 +416,18 @@ static void handle_web(web_ctx_t* c, int sock) {
+             }
+             if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); }
+         }
+-        c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
+-        te_session_t sess = {0};
++            te_session_t sess = {0};
+         if(isCia) initRecvTicks = svcGetSystemTick() - _irk0;
+-        if(ok) ok = te_session_begin_ex(&sess, &c->tele, baseName, saveBase, contentLen, initBuf, initLen, isCia, errD, sizeof(errD));
++        c->peakBps = 0; c->avgBps = 0; c->tele.processed = 0; c->tele.total = 0; c->tele.bytesPerSec = 0; c->elapsedMs = 0; c->startMs = osGetTime();
++                if(ok) ok = te_session_begin_ex(&sess, &c->tele, baseName, saveBase, contentLen, initBuf, initLen, isCia, errD, sizeof(errD));
+         if(ok) c->tele.recvTicks += initRecvTicks;
+         free(initBuf);
+         u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
+         u64 wTot = initLen, tLast = c->startMs; u32 bSince = initLen;
+         while(ok && rem > 0 && c->running && !c->cancelTransfer) {
+             u8* sb = NULL; u32 si = 0;
+-            if(c->cancelTransfer || !te_session_acquire_slot(&sess, &sb, &si, &c->running, errD, sizeof(errD))) { ok = false; snprintf(errD, sizeof(errD), "已取消"); break; }
++            if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); break; }
++            if(!te_session_acquire_slot(&sess, &sb, &si, &c->running, errD, sizeof(errD))) { ok = false; if(c->cancelTransfer) snprintf(errD, sizeof(errD), "已取消"); break; }
+             u32 tc = (rem < sessBlk) ? (u32)rem : sessBlk, clen = 0;
+             u64 _rk0 = svcGetSystemTick();
+             while(clen < tc && c->running && !c->cancelTransfer) {
+@@ -421,7 +440,14 @@ static void handle_web(web_ctx_t* c, int sock) {
+             if(!te_session_commit_slot(&sess, si, clen, errD, sizeof(errD))) { ok = false; break; }
+             rem -= clen; wTot += clen; c->tele.processed = wTot; bSince += clen;
+             u64 now = osGetTime();
+-            if(now - tLast >= 500) { u32 curB = (u32)(bSince / ((now - tLast) / 1000.0f)); c->tele.bytesPerSec = curB; if(curB > c->peakBps) c->peakBps = curB; if(now > c->startMs) c->avgBps = (u32)(wTot / ((now - c->startMs) / 1000.0f)); bSince = 0; tLast = now; }
++            u64 dtMs = (now >= tLast) ? (now - tLast) : 0;
++            if(dtMs >= 1000 && bSince >= 256 * 1024) {
++                u32 curB = (u32)((u64)bSince * 1000ULL / dtMs);
++                c->tele.bytesPerSec = curB;
++                if((now - c->startMs) >= 2000 && curB <= 4 * 1048576U && curB > c->peakBps) c->peakBps = curB;
++                if(now > c->startMs) c->avgBps = (u32)((wTot * 1000ULL) / (now - c->startMs));
++                bSince = 0; tLast = now;
++            }
+         }
+         if(sess.tele) ok = te_session_end(&sess, ok, contentLen, errD, sizeof(errD));
+         c->elapsedMs = (u32)(osGetTime() - c->startMs);
+@@ -450,7 +476,7 @@ static void handle_web(web_ctx_t* c, int sock) {
+             snprintf(lmsg, sizeof(lmsg), "[%s] %.60s", isCia ? "安装CIA" : "保存文件", baseName);
+             web_log(c, lmsg);
+         } else {
+-            send_r(c, sock, 500, "Error", "text/plain", errD, strlen(errD));
++            send_r_ex(c, sock, 500, "Error", "text/plain", errD, strlen(errD), false);
+             snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->cancelTransfer ? "已取消传输" : errD);
+             snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", c->cancelTransfer ? "已取消" : (strstr(errD, "对方已取消") ? "对方取消" : "失败"), baseName);
+             web_log(c, lmsg);
+@@ -497,7 +523,9 @@ static void handle_web(web_ctx_t* c, int sock) {
+         send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
+     }
+ 
+-    send_r(c, sock, 404, "Not Found", "text/plain", "Not Found", 9);
++    else {
++        send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive);
++    }
+     if(!keepAlive) break;
+     }
+     sock_close_gentle(sock);
+@@ -520,6 +548,7 @@ static void web_worker(void* arg) {
+ 
+ void web_srv_run(const char* ipStr) {
+     web_ctx_t* c = (web_ctx_t*)calloc(1, sizeof(web_ctx_t)); if(!c) return;
++    net_log_init(&c->log);
+     c->running = true; c->tcpSock = -1;
+     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
+     snprintf(c->idleStatus, sizeof(c->idleStatus), "等待浏览器访问...");
+@@ -550,61 +579,25 @@ void web_srv_run(const char* ipStr) {
+         }
+         if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); needDraw = true; botSync = 2; }
+         u64 nowMs = osGetTime();
+-        if(c->logSeq != prevLog) botSync = 2;
++        if(c->log.seq != prevLog) botSync = 2;
+         if(botSync > 0) needDraw = true;
+-        if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
++        if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
+         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
+         if(needDraw) {
+             u64 _dk0 = svcGetSystemTick();
+             needDraw = false; lastDraw = nowMs;
+-            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->logSeq;
++            prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->log.seq;
+             snprintf(prevF, sizeof(prevF), "%s", c->tele.currentFile);
+             snprintf(prevSt, sizeof(prevSt), "%s", c->tele.statusText);
+             snprintf(prevId, sizeof(prevId), "%s", c->idleStatus);
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
+-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(28, 118, 92));
+-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "Web 文件服务器"); fb_draw_topbar_status();
+-            u32 _hu = 0, _hf = 0; settings_get_heap_mem(&_hu, &_hf, NULL);
+-            char t[1024];
+-            snprintf(t, sizeof(t),
+-                "地址: http://%s:%d/\n"
+-                "状态: %s\n"
+-                "文件: %s\n"
+-                "进度: %.2f / %.2f MiB (%.1f%%)\n"
+-                "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
+-                "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
+-                "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM\n"
+-                "请求: %.42s",
+-                c->ipStr, WEB_PORT,
+-                c->tele.active ? c->tele.statusText : c->idleStatus,
+-                c->tele.currentFile[0] ? c->tele.currentFile : "-",
+-                c->tele.processed/1048576.0, c->tele.total/1048576.0,
+-                c->tele.total ? (c->tele.processed * 100.0 / c->tele.total) : 0.0,
+-                c->tele.bytesPerSec/1048576.0, c->peakBps/1048576.0, c->avgBps/1048576.0,
+-                (c->tele.active ? (osGetTime() - c->startMs) : c->elapsedMs) / 1000.0,
+-                (unsigned long)c->tele.queueUsed, (unsigned long)c->tele.queueSlots, (unsigned long)c->tele.waitFullCount,
+-                (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
+-                _hu / 1048576.0, _hf / 1048576.0,
+-                c->lastReq[0] ? c->lastReq : "-");
+-            int _ty = font12_draw_text(GFX_TOP, 12, 30, 376, RGB8(230, 236, 245), t);
+-            if(g_settings.netPerfDebug) {
+-                char _pl[128];
+-                snprintf(_pl, sizeof(_pl), "打点: 收%.2fs 写%.2fs 等%.2fs 刷%.2fs",
+-                    (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.waitTicks / (double)SYSCLOCK_ARM11,
+-                    (double)c->tele.drawTicks / (double)SYSCLOCK_ARM11);
+-                font12_draw_text(GFX_TOP, 12, _ty + 2, 376, RGB8(147, 197, 253), _pl);
+-            }
+-            fb_draw_progress(GFX_TOP, 12, 206, 376, 18, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
+-
++            char l1[128], l2[256], lReq[96];
++            snprintf(l1, sizeof(l1), "地址: http://%s:%d/", c->ipStr, WEB_PORT);
++            snprintf(l2, sizeof(l2), "状态: %s", c->tele.active ? c->tele.statusText : c->idleStatus);
++            snprintf(lReq, sizeof(lReq), "请求: %.42s", c->lastReq[0] ? c->lastReq : "-");
++            net_ui_draw_top("Web 文件服务器", RGB8(28, 118, 92), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, lReq);
+             if(botSync > 0) {
+-            botSync--;
+-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
+-            font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(130, 230, 190), "操作日志:");
+-            int ly = 32;
+-            for(int i = 0; i < c->logCnt && ly < 194; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
+-            font12_draw_text(GFX_BOTTOM, 12, 214, 296, RGB8(148, 163, 184), "[SEL]设置   [B]取消/返回   [START]退出");
++                botSync--;
++                net_ui_draw_bottom(&c->log, RGB8(130, 230, 190), "[SEL]设置   [B]取消/返回   [START]退出");
+             }
+             gfxFlushBuffers();
+             gfxSwapBuffers();

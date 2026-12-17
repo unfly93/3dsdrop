@@ -76,6 +76,24 @@ static Result fs_add_seed(u64 tid, const u8 seed[16]) {
 
 static void dl_import_seed(u64 tid) {
     if(!tid) return;
+    /* 1. 优先读取本地 /fbi/seed/<tid>.dat，离线零等待 */
+    char localPath[64];
+    snprintf(localPath, sizeof(localPath), "sdmc:/fbi/seed/%016llX.dat", tid);
+    FILE* fp = fopen(localPath, "rb");
+    if(fp) {
+        u8 localSeed[16];
+        size_t got = fread(localSeed, 1, sizeof(localSeed), fp);
+        fclose(fp);
+        if(got == sizeof(localSeed)) {
+            fs_add_seed(tid, localSeed);
+            return;
+        }
+    }
+    /* 2. 仅标准 3DS 游戏本体 (00040000) 且已连 Wi-Fi 时联网取 Seed */
+    if((tid >> 32) != 0x00040000ULL) return;
+    u32 wifiSt = 0;
+    if(R_FAILED(ACU_GetWifiStatus(&wifiSt)) || wifiSt == 0) return;
+
     u8 reg = CFG_REGION_USA; CFGU_SecureInfoGetRegion(&reg);
     if(reg > CFG_REGION_TWN) return;
     static const char* regs[] = {"JP","US","GB","GB","HK","KR","TW"};
@@ -86,7 +104,8 @@ static void dl_import_seed(u64 tid) {
     curl_easy_setopt(curl, CURLOPT_URL, url);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
     curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
-    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 8L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 2L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 4L);
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, seed_cb);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &dl);
     CURLcode cc = curl_easy_perform(curl);

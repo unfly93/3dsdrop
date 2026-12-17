@@ -35,6 +35,8 @@ static bool patch_am_pid(void) {
 }
 
 static void* s_socBuf = NULL;
+static bool s_amOk = false, s_cfguOk = false, s_acOk = false, s_mcuOk = false, s_socOk = false;
+static bool s_dashDirty = true;
 
 static Result init_services(void) {
     APT_CheckNew3DS(&s_isN3ds);
@@ -51,9 +53,16 @@ static Result init_services(void) {
     }
     svcCloseHandle(tmp);
 
-    if(R_FAILED(res = amInit()) || R_FAILED(res = cfguInit()) || R_FAILED(res = acInit()) || R_FAILED(res = mcuHwcInit()) || R_FAILED(res = socInit(s_socBuf, socSz))) {
-        return res;
-    }
+    if(R_FAILED(res = amInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
+    s_amOk = true;
+    if(R_FAILED(res = cfguInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
+    s_cfguOk = true;
+    if(R_FAILED(res = acInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
+    s_acOk = true;
+    if(R_FAILED(res = mcuHwcInit())) { free(s_socBuf); s_socBuf = NULL; return res; }
+    s_mcuOk = true;
+    if(R_FAILED(res = socInit(s_socBuf, socSz))) { free(s_socBuf); s_socBuf = NULL; return res; }
+    s_socOk = true;
     return 0;
 }
 
@@ -90,13 +99,19 @@ static void load_default_dir(char* out, size_t sz) {
     }
 }
 static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result srvRes, int sel) {
-    FS_ArchiveResource ri = {0}; double totG = 0, freeG = 0, usedG = 0; float ratio = 0.0f;
-    if(R_SUCCEEDED(FSUSER_GetArchiveResource(&ri, SYSTEM_MEDIATYPE_SD)) && ri.totalClusters > 0) {
-        totG = ((double)ri.totalClusters * ri.clusterSize) / 1073741824.0;
-        freeG = ((double)ri.freeClusters * ri.clusterSize) / 1073741824.0;
-        usedG = totG - freeG; ratio = (float)(usedG / totG);
+    static double totG = 0, freeG = 0, usedG = 0;
+    static float ratio = 0.0f;
+    static char defDir[128] = "sdmc:/LocalSend";
+    if(s_dashDirty) {
+        s_dashDirty = false;
+        FS_ArchiveResource ri = {0};
+        if(R_SUCCEEDED(FSUSER_GetArchiveResource(&ri, SYSTEM_MEDIATYPE_SD)) && ri.totalClusters > 0) {
+            totG = ((double)ri.totalClusters * ri.clusterSize) / 1073741824.0;
+            freeG = ((double)ri.freeClusters * ri.clusterSize) / 1073741824.0;
+            usedG = totG - freeG; ratio = (float)(usedG / totG);
+        }
+        load_default_dir(defDir, sizeof(defDir));
     }
-    char defDir[128]; load_default_dir(defDir, sizeof(defDir));
     bool online = (strcmp(ipStr, "0.0.0.0") != 0);
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
     fb_fill_rect(GFX_TOP, 0, 0, 400, 26, RGB8(36, 78, 130));
@@ -142,7 +157,7 @@ int main(int argc, char* argv[]) {
     while(aptMainLoop()) {
         hidScanInput(); u32 down = hidKeysDown();
         if(down & KEY_START) break;
-        if(down & KEY_SELECT) { settings_menu_run(); redraw = true; redrawTop = true; }
+        if(down & KEY_SELECT) { settings_menu_run(); s_dashDirty = true; redraw = true; redrawTop = true; }
         if(down & KEY_UP) { sel = (sel + 3) % 4; redraw = true; redrawTop = true; }
         if(down & KEY_DOWN) { sel = (sel + 1) % 4; redraw = true; redrawTop = true; }
         if(down & KEY_TOUCH) {
@@ -159,7 +174,7 @@ int main(int argc, char* argv[]) {
             else if(sel == 2) cia_browser_run();
             else bridge_srv_run(ipStr);
             gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
-            redraw = true; redrawTop = true;
+            s_dashDirty = true; redraw = true; redrawTop = true;
         }
         if(osGetTime() - lastTick >= 5000) { refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr)); redrawTop = true; lastTick = osGetTime(); }
         if(redraw || redrawTop) {
@@ -191,8 +206,12 @@ int main(int argc, char* argv[]) {
         gspWaitForVBlank();
     }
 
-    if(s_socBuf) { socExit(); free(s_socBuf); }
-    mcuHwcExit(); acExit(); cfguExit(); amExit();
+    if(s_socOk) socExit();
+    if(s_socBuf) { free(s_socBuf); s_socBuf = NULL; }
+    if(s_mcuOk) mcuHwcExit();
+    if(s_acOk) acExit();
+    if(s_cfguOk) cfguExit();
+    if(s_amOk) amExit();
     sound_exit(); font12_exit(); romfsExit(); gfxExit();
     return 0;
 }
