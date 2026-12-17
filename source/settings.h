@@ -7,15 +7,20 @@
 
 #define CFG_FILE_PATH "sdmc:/3ds/localsend3ds_cfg.txt"
 
+#ifndef SYSCLOCK_ARM11
+#define SYSCLOCK_ARM11 268111856ULL
+#endif
+
 /* ================= 枚举与档位数量（与档位数组一一对应） ================= */
 
-/* 本地单块缓冲 (5档): 0:128K / 1:256K / 2:512K / 3:1M / 4:2M */
+/* 本地单块缓冲 (6档): 0:128K / 1:256K / 2:512K / 3:1M / 4:2M / 5:4M */
 enum {
     CFG_LBLK_128K = 0,
     CFG_LBLK_256K = 1,
     CFG_LBLK_512K = 2,
     CFG_LBLK_1M   = 3,
     CFG_LBLK_2M   = 4,
+    CFG_LBLK_4M   = 5,
     CFG_LBLK_COUNT
 };
 
@@ -46,22 +51,6 @@ enum {
     CFG_FS_PRIO_COUNT
 };
 
-/*
- * 线程优先级 (4档)
- * 注意：libctru 中线程优先级数值越小、调度优先级越高（0x18 高于 0x30）
- * 0 = 默认/常规 (0x30)
- * 1 = 标准      (0x24)
- * 2 = 较快      (0x18)
- * 3 = 更高      (0x14)
- */
-enum {
-    CFG_TH_PRIO_DEFAULT = 0,
-    CFG_TH_PRIO_STD     = 1,
-    CFG_TH_PRIO_FAST    = 2,
-    CFG_TH_PRIO_HIGHER  = 3,
-    CFG_TH_PRIO_COUNT
-};
-
 /* 本地安装刷新节流 (2档): 0:1s / 1:不刷新 */
 enum {
     CFG_REF_1S  = 0,
@@ -76,11 +65,10 @@ enum {
     CFG_SOC_COUNT
 };
 
-/* Socket 收发缓冲 (3档): 0:16K / 1:32K / 2:64K */
+/* Socket 收发缓冲 (2档): 0:16K / 1:32K（移除 64K 避开 soc:u 异常） */
 enum {
     CFG_SOCK_16K = 0,
     CFG_SOCK_32K = 1,
-    CFG_SOCK_64K = 2,
     CFG_SOCK_COUNT
 };
 
@@ -119,35 +107,34 @@ enum {
     CFG_ZIN_COUNT
 };
 
-/* ================= 档位数值表 & 显示标签 ================= */
-extern const u32   g_cfgLocalBlkBytes[CFG_LBLK_COUNT];
-extern const u32   g_cfgPrefetchSlots[CFG_PF_SLOT_COUNT];
-extern const s32   g_cfgFsPrioVals[CFG_FS_PRIO_COUNT];
-extern const s32   g_cfgThPrioVals[CFG_TH_PRIO_COUNT];
-extern const u32   g_cfgRefreshMs[CFG_REF_COUNT];
+/* ================= 档位数值表 ================= */
+extern const u32 g_cfgLocalBlkBytes[CFG_LBLK_COUNT];
+extern const u32 g_cfgPrefetchSlots[CFG_PF_SLOT_COUNT];
+extern const s32 g_cfgFsPrioVals[CFG_FS_PRIO_COUNT];
+extern const u32 g_cfgRefreshMs[CFG_REF_COUNT];
 
-extern const u32   g_cfgSocBufBytes[CFG_SOC_COUNT];
-extern const u32   g_cfgSockBufBytes[CFG_SOCK_COUNT];
-extern const u32   g_cfgNetBlkBytes[CFG_NBLK_COUNT];
-extern const u32   g_cfgNetSlotCounts[CFG_NSLOT_COUNT];
-extern const u32   g_cfgNetBatchBytes[CFG_NBATCH_COUNT];
-extern const u32   g_cfgZlibInBytes[CFG_ZIN_COUNT];
+extern const u32 g_cfgSocBufBytes[CFG_SOC_COUNT];
+extern const u32 g_cfgSockBufBytes[CFG_SOCK_COUNT];
+extern const u32 g_cfgNetBlkBytes[CFG_NBLK_COUNT];
+extern const u32 g_cfgNetSlotCounts[CFG_NSLOT_COUNT];
+extern const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT];
+extern const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT];
 
 /* ================= 全局配置结构体（与落盘字段一一对应） ================= */
 typedef struct {
     /* 本地块（本地 CIA 安装） */
     u8 localPerfDebug;     /* 0:关 / 1:开（调试打点） */
-    u8 localBlkIdx;        /* 0..4 -> 128K..2M */
+    u8 localBlkIdx;        /* 0..5 -> 128K..4M */
     u8 localDblBuf;        /* 0:关 / 1:开 */
     u8 localPrefetch;      /* 0:关(同步读) / 1:开(New3DS核2) */
     u8 localPrefetchSlots; /* 0:1槽 / 1:2槽 */
     u8 localFsPrioIdx;     /* 0..3 -> 默认/-8/-16/-24 */
-    u8 localThPrioIdx;     /* 0..3 -> 0x30/0x24/0x18/0x14 */
     u8 localRefreshIdx;    /* 0:1s / 1:不刷新 */
 
     /* 网络块 */
+    u8 netPerfDebug;       /* 0:关 / 1:开（网络调试打点） */
     u8 netSocBufIdx;       /* 0:1M / 1:2M（重启生效） */
-    u8 netSockBufIdx;      /* 0:16K / 1:32K / 2:64K */
+    u8 netSockBufIdx;      /* 0:16K / 1:32K */
     u8 netBlkIdx;          /* 0:128K / 1:256K / 2:512K */
     u8 netSlotsIdx;        /* 0:0槽直通 / 1:2 / 2:4 / 3:8 / 4:16 */
     u8 netBatchIdx;        /* 0:关 / 1:512K / 2:1M / 3:2M */

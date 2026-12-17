@@ -11,33 +11,30 @@
 
 /* ================= 档位数值表（与枚举索引严格一一对应） ================= */
 const u32 g_cfgLocalBlkBytes[CFG_LBLK_COUNT] = {
-    128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024
+    128 * 1024, 256 * 1024, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024, 4 * 1024 * 1024
 };
 const u32 g_cfgPrefetchSlots[CFG_PF_SLOT_COUNT] = { 1, 2 };
 /* 0=默认/不干预, 1..3=逐步提高 FS 优先级 */
 const s32 g_cfgFsPrioVals[CFG_FS_PRIO_COUNT] = { 0, -8, -16, -24 };
-/* libctru 线程优先级数值越小越高: 0=默认(0x30), 1=标准(0x24), 2=较快(0x18), 3=更高(0x14) */
-const s32 g_cfgThPrioVals[CFG_TH_PRIO_COUNT] = { 0x30, 0x24, 0x18, 0x14 };
 const u32 g_cfgRefreshMs[CFG_REF_COUNT] = { 1000, 0 };
 
 const u32 g_cfgSocBufBytes[CFG_SOC_COUNT] = { 1024 * 1024, 2 * 1024 * 1024 };
-const u32 g_cfgSockBufBytes[CFG_SOCK_COUNT] = { 16 * 1024, 32 * 1024, 64 * 1024 };
+const u32 g_cfgSockBufBytes[CFG_SOCK_COUNT] = { 16 * 1024, 32 * 1024 };
 const u32 g_cfgNetBlkBytes[CFG_NBLK_COUNT] = { 128 * 1024, 256 * 1024, 512 * 1024 };
 const u32 g_cfgNetSlotCounts[CFG_NSLOT_COUNT] = { 0, 2, 4, 8, 16 };
 const u32 g_cfgNetBatchBytes[CFG_NBATCH_COUNT] = { 0, 512 * 1024, 1024 * 1024, 2 * 1024 * 1024 };
 const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT] = { 16 * 1024, 32 * 1024, 64 * 1024 };
 
 /* ================= 显示标签表 ================= */
-static const char* const s_lblBool[2]      = { "关", "开" };
-static const char* const s_lblLocalBlk[CFG_LBLK_COUNT] = { "128K", "256K", "512K", "1M", "2M" };
+static const char* const s_lblBool[2]                  = { "关", "开" };
+static const char* const s_lblLocalBlk[CFG_LBLK_COUNT] = { "128K", "256K", "512K", "1M", "2M", "4M" };
 static const char* const s_lblPrefetch[CFG_PF_COUNT]   = { "关(同步读)", "开(后台核2)" };
 static const char* const s_lblPfSlot[CFG_PF_SLOT_COUNT]= { "1槽", "2槽" };
 static const char* const s_lblFsPrio[CFG_FS_PRIO_COUNT]= { "默认", "适度(-8)", "较高(-16)", "极限(-24)" };
-static const char* const s_lblThPrio[CFG_TH_PRIO_COUNT]= { "默认(0x30)", "标准(0x24)", "较快(0x18)", "更高(0x14)" };
 static const char* const s_lblRefresh[CFG_REF_COUNT]   = { "1s", "不刷新" };
 
 static const char* const s_lblSocBuf[CFG_SOC_COUNT]    = { "1M", "2M" };
-static const char* const s_lblSockBuf[CFG_SOCK_COUNT]  = { "16K", "32K", "64K" };
+static const char* const s_lblSockBuf[CFG_SOCK_COUNT]  = { "16K", "32K" };
 static const char* const s_lblNetBlk[CFG_NBLK_COUNT]   = { "128K", "256K", "512K" };
 static const char* const s_lblNetSlots[CFG_NSLOT_COUNT]= { "0槽(直通)", "2槽", "4槽", "8槽", "16槽" };
 static const char* const s_lblNetBatch[CFG_NBATCH_COUNT]= { "关闭", "512K", "1M", "2M" };
@@ -66,7 +63,6 @@ void settings_get_heap_mem(u32* outUsed, u32* outFree, u32* outTotal) {
     if(outTotal) *outTotal = total;
 }
 
-
 static bool is_new3ds(void) {
     bool n = false;
     APT_CheckNew3DS(&n);
@@ -90,9 +86,9 @@ void settings_fill_defaults(app_settings_t* cfg) {
     cfg->localPrefetch      = n3ds ? CFG_PF_CORE2 : CFG_PF_OFF;
     cfg->localPrefetchSlots = CFG_PF_SLOT_1;
     cfg->localFsPrioIdx     = n3ds ? CFG_FS_PRIO_HIGH : CFG_FS_PRIO_MOD;
-    cfg->localThPrioIdx     = n3ds ? CFG_TH_PRIO_FAST : CFG_TH_PRIO_STD;
     cfg->localRefreshIdx    = CFG_REF_1S;
 
+    cfg->netPerfDebug       = 0;
     cfg->netSocBufIdx       = n3ds ? CFG_SOC_2M : CFG_SOC_1M;
     cfg->netSockBufIdx      = CFG_SOCK_32K;
     cfg->netBlkIdx          = n3ds ? CFG_NBLK_512K : CFG_NBLK_256K;
@@ -110,9 +106,9 @@ void settings_clamp(app_settings_t* cfg) {
     cfg->localPrefetch      = clamp_u8(cfg->localPrefetch, CFG_PF_COUNT);
     cfg->localPrefetchSlots = clamp_u8(cfg->localPrefetchSlots, CFG_PF_SLOT_COUNT);
     cfg->localFsPrioIdx     = clamp_u8(cfg->localFsPrioIdx, CFG_FS_PRIO_COUNT);
-    cfg->localThPrioIdx     = clamp_u8(cfg->localThPrioIdx, CFG_TH_PRIO_COUNT);
     cfg->localRefreshIdx    = clamp_u8(cfg->localRefreshIdx, CFG_REF_COUNT);
 
+    cfg->netPerfDebug       = clamp_u8(cfg->netPerfDebug, 2);
     cfg->netSocBufIdx       = clamp_u8(cfg->netSocBufIdx, CFG_SOC_COUNT);
     cfg->netSockBufIdx      = clamp_u8(cfg->netSockBufIdx, CFG_SOCK_COUNT);
     cfg->netBlkIdx          = clamp_u8(cfg->netBlkIdx, CFG_NBLK_COUNT);
@@ -137,8 +133,8 @@ void settings_init(void) {
         else if(strcmp(key, "localPrefetch") == 0) g_settings.localPrefetch = (u8)val;
         else if(strcmp(key, "localPrefetchSlots") == 0) g_settings.localPrefetchSlots = (u8)val;
         else if(strcmp(key, "localFsPrioIdx") == 0) g_settings.localFsPrioIdx = (u8)val;
-        else if(strcmp(key, "localThPrioIdx") == 0) g_settings.localThPrioIdx = (u8)val;
         else if(strcmp(key, "localRefreshIdx") == 0) g_settings.localRefreshIdx = (u8)val;
+        else if(strcmp(key, "netPerfDebug") == 0) g_settings.netPerfDebug = (u8)val;
         else if(strcmp(key, "netSocBufIdx") == 0) g_settings.netSocBufIdx = (u8)val;
         else if(strcmp(key, "netSockBufIdx") == 0) g_settings.netSockBufIdx = (u8)val;
         else if(strcmp(key, "netBlkIdx") == 0) g_settings.netBlkIdx = (u8)val;
@@ -163,8 +159,8 @@ bool settings_save(void) {
         "localPrefetch=%u\n"
         "localPrefetchSlots=%u\n"
         "localFsPrioIdx=%u\n"
-        "localThPrioIdx=%u\n"
         "localRefreshIdx=%u\n"
+        "netPerfDebug=%u\n"
         "netSocBufIdx=%u\n"
         "netSockBufIdx=%u\n"
         "netBlkIdx=%u\n"
@@ -178,8 +174,8 @@ bool settings_save(void) {
         g_settings.localPrefetch,
         g_settings.localPrefetchSlots,
         g_settings.localFsPrioIdx,
-        g_settings.localThPrioIdx,
         g_settings.localRefreshIdx,
+        g_settings.netPerfDebug,
         g_settings.netSocBufIdx,
         g_settings.netSockBufIdx,
         g_settings.netBlkIdx,
@@ -248,17 +244,17 @@ bool settings_menu_run(void) {
 
     cfg_item_t localItems[] = {
         { "滴答打点(调试)", "开启后在读SD/写AM/等预读/刷屏打点显示阶段耗时", &tmp.localPerfDebug, 2, s_lblBool },
-        { "单块缓冲大小", "本地安装单块尺寸，内存不足自动逐级回落至128K", &tmp.localBlkIdx, CFG_LBLK_COUNT, s_lblLocalBlk },
+        { "单块缓冲大小", "本地安装单块(128K~4M)，内存不足自动逐级回落", &tmp.localBlkIdx, CFG_LBLK_COUNT, s_lblLocalBlk },
         { "双缓冲模式", "开启后分配双缓冲重叠读写，内存吃紧先退单缓冲", &tmp.localDblBuf, 2, s_lblBool },
-        { "预读线程", "Old3DS建议关(同步读)；New3DS建议开(绑定核2)", &tmp.localPrefetch, CFG_PF_COUNT, s_lblPrefetch },
+        { "预读线程", "Old3DS建议关(同步读)；New3DS建议开(核2, 0x18)", &tmp.localPrefetch, CFG_PF_COUNT, s_lblPrefetch },
         { "预读提前量槽位", "预读缓冲深度：1槽省内存，2槽平滑SD偶发抖动", &tmp.localPrefetchSlots, CFG_PF_SLOT_COUNT, s_lblPfSlot },
         { "FS 共享优先级", "归档/全局FS/单文件句柄共享：0默认，1~3逐步提权", &tmp.localFsPrioIdx, CFG_FS_PRIO_COUNT, s_lblFsPrio },
-        { "线程优先级", "libctru数值越小越高：0默认(0x30)至3更高(0x14)", &tmp.localThPrioIdx, CFG_TH_PRIO_COUNT, s_lblThPrio },
         { "安装刷新节流", "1s定期刷新；不刷新仅结束/报错/取消时刷(保留B取消)", &tmp.localRefreshIdx, CFG_REF_COUNT, s_lblRefresh },
     };
     cfg_item_t netItems[] = {
+        { "滴答打点(调试)", "开启后在收包/写盘/等队列/刷屏打点显示阶段耗时", &tmp.netPerfDebug, 2, s_lblBool },
         { "soc 缓冲池", "网络协议栈总池大小(1M/2M)，保存后重启程序生效", &tmp.netSocBufIdx, CFG_SOC_COUNT, s_lblSocBuf },
-        { "Socket 收发缓冲", "SO_RCVBUF/SO_SNDBUF，推荐32K避开64K异常掉速", &tmp.netSockBufIdx, CFG_SOCK_COUNT, s_lblSockBuf },
+        { "Socket 收发缓冲", "SO_RCVBUF/SO_SNDBUF(16K/32K，默认32K避开64K坑)", &tmp.netSockBufIdx, CFG_SOCK_COUNT, s_lblSockBuf },
         { "网络流转单块", "传输引擎单个槽位的数据块大小(128K/256K/512K)", &tmp.netBlkIdx, CFG_NBLK_COUNT, s_lblNetBlk },
         { "传输引擎槽位数", "0槽为单次直通；分配失败按16/8/4/2/0自动回落", &tmp.netSlotsIdx, CFG_NSLOT_COUNT, s_lblNetSlots },
         { "合批写入上限", "合并连续槽位批量写盘上限，0为关闭合批写入", &tmp.netBatchIdx, CFG_NBATCH_COUNT, s_lblNetBatch },
@@ -338,7 +334,6 @@ bool settings_menu_run(void) {
                 font12_draw_text(GFX_TOP, 10, 6, 220, RGB8(255, 255, 255), "性能与调优设置");
                 fb_draw_topbar_status();
 
-                /* 分页标签栏 */
                 fb_fill_rect(GFX_TOP, 10, 28, 186, 18, tab == 0 ? RGB8(59, 130, 246) : RGB8(28, 34, 48));
                 fb_draw_rect_outline(GFX_TOP, 10, 28, 186, 18, tab == 0 ? RGB8(147, 197, 253) : RGB8(58, 68, 90));
                 font12_draw_text(GFX_TOP, 44, 31, 140, RGB8(255, 255, 255), "本地 CIA 安装 (L)");

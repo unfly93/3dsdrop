@@ -23,6 +23,10 @@ typedef struct {
     u32 waitFullCount;
     u32 installedCount;
     u32 savedCount;
+    u64 recvTicks;
+    u64 writeTicks;
+    u64 waitTicks;
+    u64 drawTicks;
 } te_telemetry_t;
 
 typedef struct {

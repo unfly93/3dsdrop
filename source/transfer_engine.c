@@ -117,7 +117,9 @@ static bool write_block_sync(te_session_t* s, const u8* data, u32 len) {
     u32 done = 0;
     while(done < len) {
         u32 w = 0;
+        u64 _wk0 = svcGetSystemTick();
         Result res = FSFILE_Write(s->dstHandle, &w, s->writeOffset + done, data + done, len - done, 0);
+        if(s->tele) s->tele->writeTicks += (svcGetSystemTick() - _wk0);
         if(R_FAILED(res) || w == 0) {
             snprintf(s->errDetail, sizeof(s->errDetail), "FSFILE_Write: 0x%08lX", (unsigned long)res);
             return false;
@@ -227,7 +229,9 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
         snprintf(tele->statusText, sizeof(tele->statusText), s->isCia ? "安装 CIA 中..." : "保存文件中...");
         tele->degradeReport[0] = '\0';
         tele->processed = 0; tele->total = totalSize; tele->bytesPerSec = 0;
-        tele->queueUsed = 0; tele->queueSlots = 0; tele->waitFullCount = 0; tele->active = true;
+        tele->queueUsed = 0; tele->queueSlots = 0; tele->waitFullCount = 0;
+        tele->recvTicks = 0; tele->writeTicks = 0; tele->waitTicks = 0; tele->drawTicks = 0;
+        tele->active = true;
     }
 
     if(s->isCia) {
@@ -335,7 +339,9 @@ bool te_session_acquire_slot(te_session_t* s, u8** outBuf, u32* outSlot, volatil
             return true;
         }
         if(s->tele) s->tele->waitFullCount++;
+        u64 _wt0 = svcGetSystemTick();
         CondVar_WaitTimeout(&s->notFull, &s->lock, 25 * 1000 * 1000LL);
+        if(s->tele) s->tele->waitTicks += (svcGetSystemTick() - _wt0);
         LightLock_Unlock(&s->lock);
     }
     snprintf(errOut, errSize, "Cancelled"); return false;

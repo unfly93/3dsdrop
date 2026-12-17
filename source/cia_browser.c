@@ -151,7 +151,7 @@ static bool cb_scan(cb_ctx_t* c, int keepCur) { return R_SUCCEEDED(cb_scan_ex(c,
 #endif
 
 static const char* const s_cbBlkNames[CFG_LBLK_COUNT] = {
-    "128K", "256K", "512K", "1M", "2M"
+    "128K", "256K", "512K", "1M", "2M", "4M"
 };
 
 static void cb_apply_arch_prio(FS_Archive arch) {
@@ -354,7 +354,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     int reqBufCnt = reqDbl ? (1 + reqPfSlots) : 1;
     bool reqPrefetch = (g_settings.localPrefetch == CFG_PF_CORE2);
     int fsPrioIdx = (g_settings.localFsPrioIdx < CFG_FS_PRIO_COUNT) ? g_settings.localFsPrioIdx : 0;
-    int thPrioIdx = (g_settings.localThPrioIdx < CFG_TH_PRIO_COUNT) ? g_settings.localThPrioIdx : 0;
+    /* 线程优先级固定默认 0x18 */
     int refIdx = (g_settings.localRefreshIdx < CFG_REF_COUNT) ? g_settings.localRefreshIdx : CFG_REF_1S;
     u32 refMs = g_cfgRefreshMs[refIdx];
     bool perfDebug = (g_settings.localPerfDebug != 0);
@@ -423,8 +423,8 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
             restFsPrio = true;
         }
     }
-    s32 targetThPrio = g_cfgThPrioVals[thPrioIdx];
-    if(thPrioIdx != CFG_TH_PRIO_DEFAULT && R_SUCCEEDED(svcGetThreadPriority(&origThPrio, CUR_THREAD_HANDLE))) {
+    s32 targetThPrio = 0x18;
+    if(R_SUCCEEDED(svcGetThreadPriority(&origThPrio, CUR_THREAD_HANDLE)) && origThPrio != targetThPrio) {
         if(R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, targetThPrio))) restThPrio = true;
     }
 
@@ -477,16 +477,9 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 CondVar_Init(&pf.canProd);
                 CondVar_Init(&pf.canCons);
 
-                s32 spawnPrio = targetThPrio;
-                pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, spawnPrio, 2, false);
-                if(!pfTh && spawnPrio < 0x18) {
-                    spawnPrio = 0x18;
-                    pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, spawnPrio, 2, false);
-                    if(pfTh) fb_report_add(&rep, "预读优先级->0x18");
-                }
-                if(!pfTh && spawnPrio < 0x30) {
-                    spawnPrio = 0x30;
-                    pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, spawnPrio, 2, false);
+                pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, 0x18, 2, false);
+                if(!pfTh) {
+                    pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, 0x30, 2, false);
                     if(pfTh) fb_report_add(&rep, "预读优先级->0x30");
                 }
                 if(pfTh) {

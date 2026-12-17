@@ -385,6 +385,7 @@ static void handle_web(web_ctx_t* c, int sock) {
         u64 rem = contentLen; int prePos = 0; bool ok = true; char errD[160] = "传输失败";
         u32 reqBlk = te_get_block_size();
         u8* initBuf = NULL; u32 initLen = 0;
+        u64 initRecvTicks = 0, _irk0 = svcGetSystemTick();
         if(isCia) {
             while(reqBlk >= 128 * 1024 && !initBuf) {
                 initBuf = (u8*)memalign(0x1000, reqBlk);
@@ -399,7 +400,9 @@ static void handle_web(web_ctx_t* c, int sock) {
         }
         c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0; c->startMs = osGetTime();
         te_session_t sess = {0};
+        if(isCia) initRecvTicks = svcGetSystemTick() - _irk0;
         if(ok) ok = te_session_begin_ex(&sess, &c->tele, baseName, saveBase, contentLen, initBuf, initLen, isCia, errD, sizeof(errD));
+        if(ok) c->tele.recvTicks += initRecvTicks;
         free(initBuf);
         u32 sessBlk = sess.blockSize ? sess.blockSize : reqBlk;
         u64 wTot = initLen, tLast = c->startMs; u32 bSince = initLen;
@@ -407,10 +410,12 @@ static void handle_web(web_ctx_t* c, int sock) {
             u8* sb = NULL; u32 si = 0;
             if(c->cancelTransfer || !te_session_acquire_slot(&sess, &sb, &si, &c->running, errD, sizeof(errD))) { ok = false; snprintf(errD, sizeof(errD), "已取消"); break; }
             u32 tc = (rem < sessBlk) ? (u32)rem : sessBlk, clen = 0;
+            u64 _rk0 = svcGetSystemTick();
             while(clen < tc && c->running && !c->cancelTransfer) {
                 if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = tc - clen; if(av < tk) tk = av; memcpy(sb + clen, preBody + prePos, tk); prePos += (int)tk; clen += tk; }
                 else { int r = sock_recv_timeout(sock, sb + clen, (size_t)(tc - clen), WEB_IDLE_MS, &c->running, &c->cancelTransfer); if(r > 0) clen += (u32)r; else { ok = false; bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE)); snprintf(errD, sizeof(errD), c->cancelTransfer ? "已取消" : (peer ? "对方已取消" : (errno == ETIMEDOUT ? "接收超时" : "接收错误 %d")), errno); break; } }
             }
+            c->tele.recvTicks += (svcGetSystemTick() - _rk0);
             if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); }
             if(!ok) break;
             if(!te_session_commit_slot(&sess, si, clen, errD, sizeof(errD))) { ok = false; break; }
@@ -430,6 +435,15 @@ static void handle_web(web_ctx_t* c, int sock) {
         }
         char lmsg[88];
         if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), "[降级] %.76s", c->tele.degradeReport); web_log(c, lmsg); }
+        if(g_settings.netPerfDebug) {
+            snprintf(lmsg, sizeof(lmsg), "[打点] %.1fs 收:%.2f 写:%.2f 等:%.2f 刷:%.2f",
+                c->elapsedMs / 1000.0,
+                (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
+                (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
+                (double)c->tele.waitTicks / (double)SYSCLOCK_ARM11,
+                (double)c->tele.drawTicks / (double)SYSCLOCK_ARM11);
+            web_log(c, lmsg);
+        }
         if(ok) {
             send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
             snprintf(c->idleStatus, sizeof(c->idleStatus), "空闲");
@@ -541,6 +555,7 @@ void web_srv_run(const char* ipStr) {
         if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
         if(needDraw) {
+            u64 _dk0 = svcGetSystemTick();
             needDraw = false; lastDraw = nowMs;
             prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->logSeq;
             snprintf(prevF, sizeof(prevF), "%s", c->tele.currentFile);
@@ -571,7 +586,16 @@ void web_srv_run(const char* ipStr) {
                 (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
                 _hu / 1048576.0, _hf / 1048576.0,
                 c->lastReq[0] ? c->lastReq : "-");
-            font12_draw_text(GFX_TOP, 12, 30, 376, RGB8(230, 236, 245), t);
+            int _ty = font12_draw_text(GFX_TOP, 12, 30, 376, RGB8(230, 236, 245), t);
+            if(g_settings.netPerfDebug) {
+                char _pl[128];
+                snprintf(_pl, sizeof(_pl), "打点: 收%.2fs 写%.2fs 等%.2fs 刷%.2fs",
+                    (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
+                    (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
+                    (double)c->tele.waitTicks / (double)SYSCLOCK_ARM11,
+                    (double)c->tele.drawTicks / (double)SYSCLOCK_ARM11);
+                font12_draw_text(GFX_TOP, 12, _ty + 2, 376, RGB8(147, 197, 253), _pl);
+            }
             fb_draw_progress(GFX_TOP, 12, 206, 376, 18, c->tele.total ? (float)c->tele.processed/(float)c->tele.total : 0.0f, RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
 
             if(botSync > 0) {
@@ -584,6 +608,7 @@ void web_srv_run(const char* ipStr) {
             }
             gfxFlushBuffers();
             gfxSwapBuffers();
+            if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);
         }
         gspWaitForVBlank();
     }
