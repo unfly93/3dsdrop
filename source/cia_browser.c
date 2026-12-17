@@ -2,6 +2,7 @@
 #include "cia_install.h"
 #include "font12.h"
 #include "sound.h"
+#include "settings.h"
 #include <3ds.h>
 #include <malloc.h>
 #include <stdio.h>
@@ -350,6 +351,7 @@ void cia_browser_run(void) {
         else if(!(held & (KEY_UP | KEY_DOWN))) repKey = 0;
 
         if(d & KEY_START) break;
+        if(d & KEY_SELECT) { settings_menu_run(); dirty = true; needBot = true; continue; }
         if(d & KEY_B) {
             cb_norm_cwd(c->cwd);
             if(strcmp(c->cwd, "/") == 0) break;
@@ -449,7 +451,7 @@ void cia_browser_run(void) {
                 font12_draw_text(GFX_BOTTOM, 10, 24, 300, RGB8(196, 181, 253), "操作日志:");
                 int ly = 40;
                 for(int i = 0; i < c->logCnt && ly < 182; i++) ly = font12_draw_text(GFX_BOTTOM, 10, ly, 300, RGB8(215, 226, 240), c->logs[i]);
-                font12_draw_text(GFX_BOTTOM, 10, 192, 300, RGB8(148, 163, 184), "[A]安装/进入  [X]安装并删除  [Y]删除\n[L/R]翻页  [B]上级/返回  [START]退出");
+                font12_draw_text(GFX_BOTTOM, 10, 192, 300, RGB8(148, 163, 184), "[A]安装/进入 [X]装并删 [Y]删 [SEL]设置\n[L/R]翻页  [B]上级/返回  [START]退出");
             }
             gfxFlushBuffers();
             gfxSwapBuffers();

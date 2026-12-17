@@ -4,6 +4,7 @@
 #include "bridge_srv.h"
 #include "cia_browser.h"
 #include "web_srv.h"
+#include "settings.h"
 #include <3ds.h>
 #include <arpa/inet.h>
 #include <malloc.h>
@@ -113,10 +114,11 @@ int main(int argc, char* argv[]) {
     (void)argc; (void)argv;
     gfxInitDefault();
     gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    gfxSetDoubleBuffering(GFX_BOTTOM, false);
     romfsInit();
     font12_init("romfs:/font12.bin");
     sound_init();
+    settings_init();
 
     Result srvRes = init_services();
     osSetSpeedupEnable(true);
@@ -130,6 +132,7 @@ int main(int argc, char* argv[]) {
     while(aptMainLoop()) {
         hidScanInput(); u32 down = hidKeysDown();
         if(down & KEY_START) break;
+        if(down & KEY_SELECT) { settings_menu_run(); redraw = true; redrawTop = true; }
         if(down & KEY_UP) { sel = (sel + 3) % 4; redraw = true; redrawTop = true; }
         if(down & KEY_DOWN) { sel = (sel + 1) % 4; redraw = true; redrawTop = true; }
         if(down & KEY_TOUCH) {
@@ -145,14 +148,16 @@ int main(int argc, char* argv[]) {
             else if(sel == 1) web_srv_run(ipStr);
             else if(sel == 2) cia_browser_run();
             else bridge_srv_run(ipStr);
-            gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
+            gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, false);
             redraw = true; redrawTop = true;
         }
         if(osGetTime() - lastTick >= 5000) { refresh_local_ip(ipStr, sizeof(ipStr)); redrawTop = true; lastTick = osGetTime(); }
         if(redraw || redrawTop) {
+            bool drawBot = redraw;
             redraw = false; redrawTop = false;
             draw_top_dashboard(ipStr, srvRes, sel);
 
+            if(drawBot) {
             fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
 
             fb_fill_rect(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(37,99,235) : RGB8(32,39,54));
@@ -171,7 +176,8 @@ int main(int argc, char* argv[]) {
             fb_draw_rect_outline(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(253,186,116) : RGB8(58,68,90));
             font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge");
 
-            font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), "[START] 退出程序");
+            font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), "[SELECT] 设置   [START] 退出程序");
+            }
             gfxFlushBuffers();
             gfxSwapBuffers();
         }

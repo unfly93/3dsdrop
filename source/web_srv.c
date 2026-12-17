@@ -2,6 +2,7 @@
 #include "cia_install.h"
 #include "font12.h"
 #include "transfer_engine.h"
+#include "settings.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -530,6 +531,7 @@ void web_srv_run(const char* ipStr) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
         }
+        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); needDraw = true; needBot = true; }
         u64 nowMs = osGetTime();
         if(c->logSeq != prevLog) needBot = true;
         if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
@@ -570,7 +572,7 @@ void web_srv_run(const char* ipStr) {
             font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(130, 230, 190), "操作日志:");
             int ly = 32;
             for(int i = 0; i < c->logCnt && ly < 194; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
-            font12_draw_text(GFX_BOTTOM, 12, 214, 296, RGB8(148, 163, 184), "[B] 取消/返回   [START] 退出");
+            font12_draw_text(GFX_BOTTOM, 12, 214, 296, RGB8(148, 163, 184), "[SEL]设置   [B]取消/返回   [START]退出");
             }
             gfxFlushBuffers();
             gfxSwapBuffers();

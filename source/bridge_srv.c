@@ -3,6 +3,7 @@
 #include "font12.h"
 #include "sound.h"
 #include "transfer_engine.h"
+#include "settings.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -22,7 +23,7 @@
 #define BR_DISC_RSP "CIA_BRIDGE_FBI_V1;tcp=5000"
 
 typedef struct {
-    volatile bool running, cancelTransfer, useZlib;
+    volatile bool running, cancelTransfer, useZlib, batchActive;
     Thread worker; int tcpSock, udpSock;
     char ipStr[32], saveDir[256], idleStatus[160];
     char logs[8][88]; int logCnt; u32 logSeq;
@@ -198,6 +199,7 @@ static void handle_tcp(br_ctx_t* c, int sock) {
     while(got < ulen && c->running) { int r = br_recv(sock, (u8*)urls + got, (int)(ulen - got), &c->running, NULL); if(r <= 0) break; got += (u32)r; }
     bool allOk = (got == ulen);
     c->cancelTransfer = false;
+    c->batchActive = true;
     if(allOk) {
         char* p = urls;
         while(*p && c->running && !c->cancelTransfer) {
@@ -209,6 +211,7 @@ static void handle_tcp(br_ctx_t* c, int sock) {
             p = nl + 1;
         }
     }
+    c->batchActive = false;
     free(urls);
     u8 ack = allOk ? 0 : 1;
     te_send_all(sock, &ack, 1);
@@ -218,7 +221,7 @@ static void handle_tcp(br_ctx_t* c, int sock) {
 static void br_worker(void* arg) {
     br_ctx_t* c = (br_ctx_t*)arg;
     while(c->running) {
-        if(c->udpSock >= 0) {
+        if(c->udpSock >= 0 && !c->tele.active && !c->batchActive) {
             char rx[64]; struct sockaddr_in from; socklen_t fl = sizeof(from);
             while(recvfrom(c->udpSock, rx, sizeof(rx), 0, (struct sockaddr*)&from, &fl) > 0) {
                 if(memcmp(rx, BR_DISC_REQ, strlen(BR_DISC_REQ)) == 0)
@@ -274,6 +277,7 @@ void bridge_srv_run(const char* ipStr) {
             else if(!c->tele.active) break;
         }
         if(!c->tele.active && (down & KEY_X)) { c->useZlib = !c->useZlib; needDraw = true; }
+        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); needDraw = true; needBot = true; }
         u64 nowMs = osGetTime();
         if(c->logSeq != prevLog) needBot = true;
         if(down || c->tele.active != prevAct || c->logSeq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
@@ -309,7 +313,7 @@ void bridge_srv_run(const char* ipStr) {
                 font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(253, 186, 116), "操作日志:");
                 int ly = 32;
                 for(int i = 0; i < c->logCnt && ly < 192; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
-                font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]开关zlib  [B]取消/返回  [START]退出");
+                font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]zlib [SEL]设置 [B]取消/返回 [START]退出");
             }
             gfxFlushBuffers(); gfxSwapBuffers();
         }

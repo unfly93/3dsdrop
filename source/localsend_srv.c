@@ -3,6 +3,7 @@
 #include "font12.h"
 #include "sound.h"
 #include "transfer_engine.h"
+#include "settings.h"
 #include <arpa/inet.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -37,6 +38,7 @@ typedef struct {
     char saveDir[256]; int presetIdx; char ipStr[32], idleStatus[160];
     char logs[8][88]; int logCnt; u32 logSeq;
     u32 peakBps, avgBps, elapsedMs; u64 startMs;
+    volatile int batchPending; volatile u64 batchLastMs;
     te_telemetry_t tele;
 } ls_ctx_t;
 
@@ -271,6 +273,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
         send_resp(sock, 200, "OK", "application/json", infoJson); free(rxBuf); close(sock); return;
     }
     if(strncmp(path, "/api/localsend/v2/cancel", 24)==0) {
+        c->batchPending = 0;
         snprintf(c->idleStatus, sizeof(c->idleStatus), "对方已取消传输");
         ls_log(c, "[对方取消] 传输已中止");
         send_resp(sock, 200, "OK", "application/json", "{}"); free(rxBuf); close(sock); return;
@@ -300,6 +303,7 @@ static void handle_client(ls_ctx_t* c, int sock) {
         json_t* resp = json_object();
         json_object_set_new(resp, "sessionId", json_string("3ds-lite-session"));
         json_object_set_new(resp, "files", respFiles);
+        c->batchPending = c->fileCount; c->batchLastMs = osGetTime();
         char* rs = json_dumps(resp, JSON_COMPACT);
         send_resp(sock, 200, "OK", "application/json", rs);
         free(rs); json_decref(resp); json_decref(root); free(rxBuf); close(sock); return;
@@ -371,6 +375,8 @@ static void handle_client(ls_ctx_t* c, int sock) {
         bool wasCanceled = c->cancelTransfer;
         c->cancelTransfer = false;
         if(sess.tele) ok = te_session_end(&sess, ok, totalSize, errDetail, sizeof(errDetail));
+        if(ok && c->batchPending > 0) c->batchPending--; else if(!ok) c->batchPending = 0;
+        c->batchLastMs = osGetTime();
         c->elapsedMs = (u32)(osGetTime() - c->startMs);
         if(!ok && !isCia) {
             char delPath[512];
@@ -403,15 +409,19 @@ static void worker_fn(void* arg) {
     broadcast_announce(c, true); lastAnn = osGetTime();
     while(c->running) {
         u64 now = osGetTime();
-        if(c->udpSock >= 0) {
-            char rx[512]; struct sockaddr_in from; socklen_t fl = sizeof(from);
-            while(recvfrom(c->udpSock, rx, sizeof(rx)-1, 0, (struct sockaddr*)&from, &fl) > 0) {
-                const char* fip = inet_ntoa(from.sin_addr);
-                if(strcmp(fip, c->ipStr)!=0 && strcmp(fip, "0.0.0.0")!=0) send_ann_ip(c->udpSock, from.sin_addr.s_addr, false);
-                fl = sizeof(from);
+        if(c->batchPending > 0 && !c->tele.active && (now - c->batchLastMs >= 15000)) c->batchPending = 0;
+        bool udpPaused = c->tele.active || (c->batchPending > 0);
+        if(!udpPaused) {
+            if(c->udpSock >= 0) {
+                char rx[512]; struct sockaddr_in from; socklen_t fl = sizeof(from);
+                while(recvfrom(c->udpSock, rx, sizeof(rx)-1, 0, (struct sockaddr*)&from, &fl) > 0) {
+                    const char* fip = inet_ntoa(from.sin_addr);
+                    if(strcmp(fip, c->ipStr)!=0 && strcmp(fip, "0.0.0.0")!=0) send_ann_ip(c->udpSock, from.sin_addr.s_addr, false);
+                    fl = sizeof(from);
+                }
             }
+            if(now - lastAnn >= 1500) { broadcast_announce(c, true); lastAnn = now; }
         }
-        if(now - lastAnn >= 1500) { broadcast_announce(c, true); lastAnn = now; }
         if(c->tcpSock >= 0) { struct sockaddr_in ca; socklen_t cl = sizeof(ca); int cs = accept(c->tcpSock, (struct sockaddr*)&ca, &cl); if(cs >= 0) { handle_client(c, cs); continue; } }
         svcSleepThread(15 * 1000 * 1000LL);
     }
@@ -537,6 +547,7 @@ void localsend_srv_run(const char* ipStr) {
         if(!c->tele.active) {
             if(down & KEY_Y) { c->presetIdx = (c->presetIdx + 1) % c->dirCount; snprintf(c->saveDir, sizeof(c->saveDir), "%s", c->dirs[c->presetIdx]); save_dir(c->saveDir); needDraw = true; }
             else if(down & KEY_X) { dir_swkbd(c); needDraw = true; needBot = true; }
+            else if(down & KEY_SELECT) { settings_menu_run(); needDraw = true; needBot = true; }
         }
         u64 nowMs = osGetTime();
         if(c->logSeq != prevLog) needBot = true;
@@ -576,7 +587,7 @@ void localsend_srv_run(const char* ipStr) {
             font12_draw_text(GFX_BOTTOM, 12, 12, 296, RGB8(140, 190, 255), "操作日志:");
             int ly = 32;
             for(int i = 0; i < c->logCnt && ly < 192; i++) ly = font12_draw_text(GFX_BOTTOM, 12, ly, 296, RGB8(220, 230, 242), c->logs[i]);
-            font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]管目录 [Y]切目录 [B]取消/返回 [START]退出");
+            font12_draw_text(GFX_BOTTOM, 12, 202, 296, RGB8(148, 163, 184), "[X]管目录 [Y]切目录 [SEL]设置 [B]取消/返回");
             }
             gfxFlushBuffers();
             gfxSwapBuffers();
