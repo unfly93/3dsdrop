@@ -25,8 +25,8 @@ jobs:
           apt-get update && apt-get install -y curl unzip
           curl -L -o /tmp/makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip
           unzip -o /tmp/makerom.zip -d /usr/local/bin && chmod +x /usr/local/bin/makerom
-          curl -L -o /tmp/bannertool.zip https://github.com/carstene1ns/bannertool/releases/download/v1.2.0/bannertool-v1.2.0-linux-x86_64.zip
-          unzip -o /tmp/bannertool.zip -d /usr/local/bin && chmod +x /usr/local/bin/bannertool
+          curl -fsSL -o /tmp/bannertool.zip https://github.com/Steveice10/bannertool/releases/download/1.2.0/bannertool.zip
+          unzip -o -j /tmp/bannertool.zip linux-x86_64/bannertool -d /usr/local/bin && chmod +x /usr/local/bin/bannertool
 
       - name: Build
         run: |
