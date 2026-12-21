@@ -413,6 +413,7 @@ const selected = () => entries.filter(f => sel.has(f.name));
 
 function folderMenu(){
   return [
+    ['refresh', '刷新', () => go(cwd)],
     ['folder-plus', '新建文件夹', newFolder],
     ['file', '上传文件', () => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))],
     ['folder-up', '上传文件夹', pickFolder],
