@@ -6,6 +6,7 @@
 #include <stddef.h>
 
 #define CFG_FILE_PATH "sdmc:/3ds/localsend3ds_cfg.txt"
+#define CFG_LANG_MAX  16
 
 #ifndef SYSCLOCK_ARM11
 #define SYSCLOCK_ARM11 268111856ULL
@@ -149,6 +150,9 @@ extern const u8 g_cfgZlibLevelVals[CFG_ZLVL_COUNT];
 
 /* ================= 全局配置结构体 ================= */
 typedef struct {
+    /* 通用设置 */
+    char lang[CFG_LANG_MAX]; /* "auto" 或 BCP-47 语言码 (如 "en", "zh-CN") */
+
     /* 本地块（本地 CIA 安装） */
     u8 localPerfDebug;     /* 0:关 / 1:开（调试打点） */
     u8 localBlkIdx;        /* 0..4 -> 128K..2M */

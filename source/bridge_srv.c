@@ -1,4 +1,5 @@
 #include "bridge_srv.h"
+#include "app_i18n.h"
 #include "cia_install.h"
 #include "font12.h"
 #include "sound.h"
@@ -70,15 +71,16 @@ static void url_basename(const char* path, char* out, size_t sz) {
 
 
 static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
-    char host[64], path[512], name[256], errD[160] = "传输失败";
+    char host[64], path[512], name[256], errD[160];
+    snprintf(errD, sizeof(errD), "%s", TR(STR_ST_TRANSFER_FAILED));
     int port = 80;
-    if(!parse_url(url, host, sizeof(host), &port, path, sizeof(path))) { br_log(c, "[失败] 无效URL"); return false; }
+    if(!parse_url(url, host, sizeof(host), &port, path, sizeof(path))) { br_log(c, TR(STR_BR_ERR_URL)); return false; }
     url_basename(path, name, sizeof(name));
 
     int s = socket(AF_INET, SOCK_STREAM, 0);
-    if(s < 0) { br_log(c, "[失败] Socket错误"); return false; }
+    if(s < 0) { br_log(c, TR(STR_BR_ERR_SOCK)); return false; }
     struct sockaddr_in sa = {0}; sa.sin_family = AF_INET; sa.sin_port = htons((u16)port); sa.sin_addr.s_addr = inet_addr(host);
-    if(connect(s, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close(s); br_log(c, "[失败] 连接电脑失败"); return false; }
+    if(connect(s, (struct sockaddr*)&sa, sizeof(sa)) != 0) { close(s); br_log(c, TR(STR_BR_ERR_CONN)); return false; }
     te_configure_client_socket(s);
 
     u8 zlvlIdx = (g_settings.netZlibLevelIdx < CFG_ZLVL_COUNT) ? g_settings.netZlibLevelIdx : CFG_ZLVL_6;
@@ -103,9 +105,9 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
         hlen += r; hdr[hlen] = '\0';
         if((bend = strstr(hdr, "\r\n\r\n")) != NULL) break;
     }
-    if(!bend) { close(s); br_log(c, "[失败] 响应头超时"); return false; }
+    if(!bend) { close(s); br_log(c, TR(STR_BR_ERR_HDR)); return false; }
     int code = 0; sscanf(hdr, "HTTP/%*s %d", &code);
-    if(code != 200) { close(s); snprintf(errD, sizeof(errD), "[失败] HTTP %d", code); br_log(c, errD); return false; }
+    if(code != 200) { close(s); snprintf(errD, sizeof(errD), TR(STR_BR_ERR_HTTP_FMT), code); br_log(c, errD); return false; }
 
     u64 contentLen = 0, rawContentLen = 0; bool isZlib = false, isChunked = false;
     for(const char* p = hdr; p < bend; ) {
@@ -133,7 +135,7 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
     z_stream zs = {0}; u8* zIn = NULL;
     if(isZlib) {
         zIn = (u8*)malloc(zInSz);
-        if(!zIn || inflateInit2(&zs, 15 + 32) != Z_OK) { free(zIn); close(s); br_log(c, "[失败] zlib初始化失败"); return false; }
+        if(!zIn || inflateInit2(&zs, 15 + 32) != Z_OK) { free(zIn); close(s); br_log(c, TR(STR_BR_ERR_ZINIT)); return false; }
     }
 
     u32 reqBlk = te_get_block_size();
@@ -148,14 +150,14 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
             int r = http_stream_read(&bs, initBuf + initLen, initCap - initLen);
             if(r > 0) initLen += (u32)r;
             else if(r == 0) break;
-            else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked头读取失败" : "读取失败"); break; }
+            else { ok = false; snprintf(errD, sizeof(errD), "%s", isChunked ? TR(STR_BR_ERR_CHUNK_HDR) : TR(STR_BR_ERR_RD)); break; }
         } else {
             bool inEof = false;
             if(zs.avail_in == 0) {
                 int r = http_stream_read(&bs, zIn, zInSz);
                 if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; }
                 else if(r == 0) inEof = true;
-                else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked读取失败" : "读取失败"); break; }
+                else { ok = false; snprintf(errD, sizeof(errD), "%s", isChunked ? TR(STR_BR_ERR_CHUNK_RD) : TR(STR_BR_ERR_RD)); break; }
             }
             u32 before = initLen;
             zs.next_out = initBuf + initLen; zs.avail_out = initCap - initLen;
@@ -163,7 +165,7 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
             initLen = initCap - zs.avail_out;
             if(zr == Z_STREAM_END) { zDone = true; break; }
             if(zr == Z_BUF_ERROR && inEof && initLen == before) break;
-            if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "zlib解压错误"); break; }
+            if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "%s", TR(STR_BR_ERR_ZINFLATE)); break; }
         }
     }
 
@@ -186,7 +188,7 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
                 int r = http_stream_read(&bs, sb + clen, sessBlk - clen);
                 if(r > 0) clen += (u32)r;
                 else if(r == 0) { eof = true; break; }
-                else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked读取失败" : "读取失败"); break; }
+                else { ok = false; snprintf(errD, sizeof(errD), "%s", isChunked ? TR(STR_BR_ERR_CHUNK_RD) : TR(STR_BR_ERR_RD)); break; }
                 if(expectTot > 0 && wTot + clen >= expectTot) { eof = true; break; }
             } else {
                 bool inEof = false;
@@ -194,7 +196,7 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
                     int r = http_stream_read(&bs, zIn, zInSz);
                     if(r > 0) { zs.next_in = zIn; zs.avail_in = (uInt)r; }
                     else if(r == 0) inEof = true;
-                    else { ok = false; snprintf(errD, sizeof(errD), isChunked ? "chunked读取失败" : "读取失败"); break; }
+                    else { ok = false; snprintf(errD, sizeof(errD), "%s", isChunked ? TR(STR_BR_ERR_CHUNK_RD) : TR(STR_BR_ERR_RD)); break; }
                 }
                 u32 before = clen;
                 zs.next_out = sb + clen; zs.avail_out = sessBlk - clen;
@@ -202,11 +204,11 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
                 clen = sessBlk - zs.avail_out;
                 if(zr == Z_STREAM_END) { zDone = true; eof = true; break; }
                 if(zr == Z_BUF_ERROR && inEof && clen == before) { eof = true; break; }
-                if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "zlib解压错误"); break; }
+                if(zr != Z_OK && zr != Z_BUF_ERROR) { ok = false; snprintf(errD, sizeof(errD), "%s", TR(STR_BR_ERR_ZINFLATE)); break; }
             }
         }
         c->tele.recvTicks += (svcGetSystemTick() - _rk0);
-        if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); }
+        if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "%s", TR(STR_ST_CANCELED)); }
         if(!ok) break;
         if(clen > 0) {
             if(!te_session_commit_slot(&sess, si, clen, errD, sizeof(errD))) { ok = false; break; }
@@ -223,15 +225,15 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
         }
         if(eof) break;
     }
-    if(ok && isZlib && !zDone) { ok = false; snprintf(errD, sizeof(errD), "zlib流不完整"); }
+    if(ok && isZlib && !zDone) { ok = false; snprintf(errD, sizeof(errD), "%s", TR(STR_BR_ERR_ZINCOMPLETE)); }
     if(isZlib) { inflateEnd(&zs); free(zIn); }
     close(s);
     if(sess.tele) ok = te_session_end(&sess, ok, expectTot, errD, sizeof(errD));
     c->elapsedMs = (u32)(osGetTime() - c->startMs);
     char lmsg[88];
-    if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), "[降级] %.76s", c->tele.degradeReport); br_log(c, lmsg); }
+    if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_DEGRADE_FMT), c->tele.degradeReport); br_log(c, lmsg); }
     if(g_settings.netPerfDebug) {
-        snprintf(lmsg, sizeof(lmsg), "[打点] %.1fs 收:%.2f 写:%.2f 等:%.2f 刷:%.2f",
+        snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_PERF_FMT),
             c->elapsedMs / 1000.0,
             (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
             (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
@@ -239,8 +241,8 @@ static bool bridge_fetch_one(br_ctx_t* c, const char* url) {
             (double)c->tele.drawTicks / (double)SYSCLOCK_ARM11);
         br_log(c, lmsg);
     }
-    if(ok) { snprintf(c->idleStatus, sizeof(c->idleStatus), "空闲"); snprintf(lmsg, sizeof(lmsg), "[%s/%s] %.52s", isCia ? "装CIA" : "存文件", isZlib ? "ZLIB" : "RAW", name); br_log(c, lmsg); sound_play_ok(); }
-    else { snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->cancelTransfer ? "已取消传输" : errD); snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", c->cancelTransfer ? "已取消" : "失败", name); br_log(c, lmsg); if(!c->cancelTransfer) sound_play_err(); }
+    if(ok) { snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_ST_IDLE)); snprintf(lmsg, sizeof(lmsg), "[%s/%s] %.52s", isCia ? TR(STR_BR_TAG_CIA) : TR(STR_BR_TAG_FILE), isZlib ? "ZLIB" : "RAW", name); br_log(c, lmsg); sound_play_ok(); }
+    else { snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->cancelTransfer ? TR(STR_ST_TRANSFER_CANCELED) : errD); snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", c->cancelTransfer ? TR(STR_TAG_CANCELED) : TR(STR_TAG_FAILED), name); br_log(c, lmsg); if(!c->cancelTransfer) sound_play_err(); }
     return ok;
 }
 
@@ -300,7 +302,7 @@ void bridge_srv_run(const char* ipStr) {
     net_log_init(&c->log);
     c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1; c->useZlib = (g_settings.netBridgeZlib != 0);
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
-    snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 CIA Bridge 连接...");
+    snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_BR_WAIT));
     dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
 
     c->tcpSock = socket(AF_INET, SOCK_STREAM, 0);
@@ -308,7 +310,7 @@ void bridge_srv_run(const char* ipStr) {
         te_configure_listen_socket(c->tcpSock);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(BR_TCP_PORT); a.sin_addr.s_addr = INADDR_ANY;
         if(bind(c->tcpSock, (struct sockaddr*)&a, sizeof(a)) == 0) listen(c->tcpSock, 4);
-        else { close(c->tcpSock); c->tcpSock = -1; snprintf(c->idleStatus, sizeof(c->idleStatus), "端口 5000 绑定失败"); }
+        else { close(c->tcpSock); c->tcpSock = -1; snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_BR_BIND_FAIL)); }
     }
     c->udpSock = socket(AF_INET, SOCK_DGRAM, 0);
     if(c->udpSock >= 0) {
@@ -335,8 +337,13 @@ void bridge_srv_run(const char* ipStr) {
             else if(!c->tele.active) break;
         }
         if(!c->tele.active && (down & KEY_X)) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
-        if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); br_log(c, c->ciaInstallMode ? "[模式] CIA自动安装(已保存)" : "[模式] 仅保存文件(已保存)"); needDraw = true; }
-        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); c->useZlib = (g_settings.netBridgeZlib != 0); needDraw = true; botSync = 2; }
+        if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); br_log(c, c->ciaInstallMode ? TR(STR_LOG_MODE_AUTO) : TR(STR_LOG_MODE_SAVE)); needDraw = true; }
+        if(!c->tele.active && (down & KEY_SELECT)) {
+            settings_menu_run();
+            c->useZlib = (g_settings.netBridgeZlib != 0);
+            if(c->log.count == 0) snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->tcpSock >= 0 ? TR(STR_BR_WAIT) : TR(STR_BR_BIND_FAIL));
+            needDraw = true; botSync = 2;
+        }
         u64 nowMs = osGetTime();
         if(c->log.seq != prevLog) botSync = 2;
         if(botSync > 0) needDraw = true;
@@ -352,12 +359,12 @@ void bridge_srv_run(const char* ipStr) {
             char zTag[16], l1[320], l2[256];
             if(_zLvl > 0) snprintf(zTag, sizeof(zTag), "ZLIB:L%u", (unsigned)_zLvl);
             else snprintf(zTag, sizeof(zTag), "RAW");
-            snprintf(l1, sizeof(l1), "地址: %s:%d   目录: %s", c->ipStr, BR_TCP_PORT, c->saveDir);
-            snprintf(l2, sizeof(l2), "状态: %s  [CIA:%s] [%s]", c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存", zTag);
-            net_ui_draw_top("CIA Bridge 接收器", RGB8(180, 83, 9), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
+            snprintf(l1, sizeof(l1), TR(STR_LS_ADDR_FMT), c->ipStr, BR_TCP_PORT, c->saveDir);
+            snprintf(l2, sizeof(l2), TR(STR_BR_STATE_FMT), c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? TR(STR_CIA_MODE_AUTO) : TR(STR_CIA_MODE_SAVE), zTag);
+            net_ui_draw_top(TR(STR_BR_TITLE), RGB8(180, 83, 9), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
             if(botSync > 0) {
                 botSync--;
-                net_ui_draw_bottom(&c->log, RGB8(253, 186, 116), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
+                net_ui_draw_bottom(&c->log, RGB8(253, 186, 116), TR(STR_LS_HINT));
             }
             gfxFlushBuffers(); gfxSwapBuffers();
             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);

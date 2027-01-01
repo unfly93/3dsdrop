@@ -1,4 +1,5 @@
 #include "settings.h"
+#include "app_i18n.h"
 #include "font12.h"
 #include "sound.h"
 #include <malloc.h>
@@ -7,7 +8,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <sys/stat.h>
+
+_Static_assert(CFG_LANG_MAX == CTR_I18N_CODE_MAX, "CFG_LANG_MAX must match CTR_I18N_CODE_MAX");
 
 /* ================= 档位数值表（与枚举索引严格一一对应） ================= */
 const u32 g_cfgLocalBlkBytes[CFG_LBLK_COUNT] = {
@@ -36,22 +40,27 @@ const u32 g_cfgZlibInBytes[CFG_ZIN_COUNT] = {
 const u8 g_cfgZlibLevelVals[CFG_ZLVL_COUNT] = { 0, 1, 3, 6, 9 };
 
 /* ================= 显示标签表 ================= */
-static const char* const s_lblBool[2]                  = { "关", "开" };
-static const char* const s_lblLocalBlk[CFG_LBLK_COUNT] = { "128K", "256K", "512K", "1M", "2M" };
-static const char* const s_lblPrefetch[CFG_PF_COUNT]   = { "关(同步读)", "开(后台核2)" };
-static const char* const s_lblPfSlot[CFG_PF_SLOT_COUNT]= { "1槽", "2槽" };
-static const char* const s_lblFsPrio[CFG_FS_PRIO_COUNT]= { "默认", "适度(-8)", "较高(-16)", "极限(-24)" };
-static const char* const s_lblRefresh[CFG_REF_COUNT]   = { "1s", "不刷新" };
+static const uint32_t s_lblBoolIds[2]                    = { STR_VAL_OFF, STR_VAL_ON };
+static const char* const s_lblLocalBlk[CFG_LBLK_COUNT]   = { "128K", "256K", "512K", "1M", "2M" };
+static const uint32_t s_lblPrefetchIds[CFG_PF_COUNT]     = { STR_VAL_PF_OFF, STR_VAL_PF_CORE2 };
+static const uint32_t s_lblPfSlotIds[CFG_PF_SLOT_COUNT]  = { STR_VAL_SLOT_1, STR_VAL_SLOT_2 };
+static const uint32_t s_lblFsPrioIds[CFG_FS_PRIO_COUNT]  = { STR_VAL_FS_DEF, STR_VAL_FS_MOD, STR_VAL_FS_HIGH, STR_VAL_FS_MAX };
+static const uint32_t s_lblRefreshIds[CFG_REF_COUNT]     = { STR_VAL_REF_1S, STR_VAL_REF_OFF };
 
-static const char* const s_lblSocBuf[CFG_SOC_COUNT]    = { "1M", "2M", "3M", "4M" };
-static const char* const s_lblSockBuf[CFG_SOCK_COUNT]  = { "16K", "32K" };
-static const char* const s_lblLsRx[CFG_LSRX_COUNT]     = { "32K", "64K", "128K" };
-static const char* const s_lblNetBlk[CFG_NBLK_COUNT]   = { "128K", "256K", "512K", "1M", "2M" };
-static const char* const s_lblNetSlots[CFG_NSLOT_COUNT]= { "0槽(直通)", "2槽", "4槽", "8槽", "16槽", "24槽", "32槽" };
-static const char* const s_lblNetBatch[CFG_NBATCH_COUNT]= { "关闭", "512K", "1M", "2M", "4M" };
-static const char* const s_lblZlibMode[2]              = { "关(直通)", "开(zlib)" };
-static const char* const s_lblZlibIn[CFG_ZIN_COUNT]    = { "16K", "32K", "64K", "128K", "256K" };
-static const char* const s_lblZlibLvl[CFG_ZLVL_COUNT]  = { "0(关)", "1(极速)", "3(低)", "6(默认)", "9(高)" };
+static const char* const s_lblSocBuf[CFG_SOC_COUNT]      = { "1M", "2M", "3M", "4M" };
+static const char* const s_lblSockBuf[CFG_SOCK_COUNT]    = { "16K", "32K" };
+static const char* const s_lblLsRx[CFG_LSRX_COUNT]       = { "32K", "64K", "128K" };
+static const char* const s_lblNetBlk[CFG_NBLK_COUNT]     = { "128K", "256K", "512K", "1M", "2M" };
+static const uint32_t s_lblNetSlotsIds[CFG_NSLOT_COUNT]  = {
+    STR_VAL_NSLOT_0, STR_VAL_NSLOT_2, STR_VAL_NSLOT_4, STR_VAL_NSLOT_8,
+    STR_VAL_NSLOT_16, STR_VAL_NSLOT_24, STR_VAL_NSLOT_32
+};
+static const char* const s_lblNetBatchRaw[CFG_NBATCH_COUNT] = { NULL, "512K", "1M", "2M", "4M" };
+static const uint32_t s_lblZlibModeIds[2]                = { STR_VAL_ZLIB_OFF, STR_VAL_ZLIB_ON };
+static const char* const s_lblZlibIn[CFG_ZIN_COUNT]      = { "16K", "32K", "64K", "128K", "256K" };
+static const uint32_t s_lblZlibLvlIds[CFG_ZLVL_COUNT]    = {
+    STR_VAL_ZLVL_0, STR_VAL_ZLVL_1, STR_VAL_ZLVL_3, STR_VAL_ZLVL_6, STR_VAL_ZLVL_9
+};
 
 app_settings_t g_settings;
 
@@ -96,6 +105,7 @@ void settings_fill_defaults(app_settings_t* cfg) {
     if(!cfg) return;
     bool n3ds = is_new3ds();
     memset(cfg, 0, sizeof(*cfg));
+    snprintf(cfg->lang, sizeof(cfg->lang), "auto");
 
     cfg->localPerfDebug     = 0;
     cfg->localBlkIdx        = CFG_LBLK_1M;
@@ -120,6 +130,15 @@ void settings_fill_defaults(app_settings_t* cfg) {
 
 void settings_clamp(app_settings_t* cfg) {
     if(!cfg) return;
+    cfg->lang[sizeof(cfg->lang) - 1] = '\0';
+    if(!cfg->lang[0] || strcasecmp(cfg->lang, "auto") == 0) {
+        snprintf(cfg->lang, sizeof(cfg->lang), "auto");
+    } else {
+        char norm[CTR_I18N_CODE_MAX];
+        ctr_i18n_normalize_code(cfg->lang, norm, sizeof(norm));
+        snprintf(cfg->lang, sizeof(cfg->lang), "%s", norm);
+    }
+
     cfg->localPerfDebug     = clamp_u8(cfg->localPerfDebug, 2);
     cfg->localBlkIdx        = clamp_u8(cfg->localBlkIdx, CFG_LBLK_COUNT);
     cfg->localDblBuf        = clamp_u8(cfg->localDblBuf, 2);
@@ -148,8 +167,16 @@ void settings_init(void) {
     char line[128];
     while(fgets(line, sizeof(line), fp)) {
         char key[64] = {0};
-        int val = 0;
-        if(sscanf(line, " %63[^= \t\r\n] = %d", key, &val) != 2) continue;
+        char sval[32] = {0};
+        if(sscanf(line, " %63[^= \t\r\n] = %31s", key, sval) != 2) continue;
+        if(strcmp(key, "lang") == 0) {
+            snprintf(g_settings.lang, sizeof(g_settings.lang), "%s", sval);
+            continue;
+        }
+        char* endp = NULL;
+        long lval = strtol(sval, &endp, 10);
+        if(endp == sval) continue;
+        int val = (int)lval;
         if(strcmp(key, "localPerfDebug") == 0) g_settings.localPerfDebug = (u8)val;
         else if(strcmp(key, "localBlkIdx") == 0) g_settings.localBlkIdx = (u8)val;
         else if(strcmp(key, "localDblBuf") == 0) g_settings.localDblBuf = (u8)val;
@@ -179,6 +206,7 @@ bool settings_save(void) {
     FILE* fp = fopen(CFG_FILE_PATH, "w");
     if(!fp) return false;
     fprintf(fp,
+        "lang=%s\n"
         "localPerfDebug=%u\n"
         "localBlkIdx=%u\n"
         "localDblBuf=%u\n"
@@ -197,6 +225,7 @@ bool settings_save(void) {
         "netBridgeZlib=%u\n"
         "netZlibInIdx=%u\n"
         "netZlibLevelIdx=%u\n",
+        g_settings.lang,
         g_settings.localPerfDebug,
         g_settings.localBlkIdx,
         g_settings.localDblBuf,
@@ -254,11 +283,12 @@ const char* fb_report_text(const fb_report_t* r) {
 
 /* ================= 统一设置菜单（SELECT 调出，按 A 保存不退出） ================= */
 typedef struct {
-    const char* name;
-    const char* desc;
+    uint32_t nameId;
+    uint32_t descId;
     u8* fieldPtr;
     int count;
-    const char* const* labels;
+    const char* const* rawLabels;
+    const uint32_t* trLabelIds;
 } cfg_item_t;
 
 static void draw_slider_bar(int x, int y, int w, int idx, int count, bool active) {
@@ -274,26 +304,46 @@ bool settings_menu_run(void) {
     bool n3ds = is_new3ds();
     bool savedAny = false;
 
+    char langOpts[APP_I18N_MAX_OPTIONS][CTR_I18N_CODE_MAX];
+    char langLabelBufs[APP_I18N_MAX_OPTIONS][CTR_I18N_CODE_MAX];
+    const char* langLabelPtrs[APP_I18N_MAX_OPTIONS];
+    size_t langCnt = app_i18n_get_options(langOpts, APP_I18N_MAX_OPTIONS);
+    if(langCnt == 0) {
+        snprintf(langOpts[0], sizeof(langOpts[0]), "auto");
+        langCnt = 1;
+    }
+    u8 langIdx = 0;
+    for(size_t i = 0; i < langCnt; i++) {
+        if(strcasecmp(langOpts[i], tmp.lang) == 0) {
+            langIdx = (u8)i;
+            break;
+        }
+    }
+
+    const char* netBatchLabels[CFG_NBATCH_COUNT];
+    for(int i = 0; i < CFG_NBATCH_COUNT; i++) netBatchLabels[i] = s_lblNetBatchRaw[i];
+
     cfg_item_t localItems[] = {
-        { "滴答打点(调试)", "开启后在读SD/写AM/等预读/刷屏打点显示阶段耗时", &tmp.localPerfDebug, 2, s_lblBool },
-        { "单块缓冲大小", "本地安装单块(128K~2M)，内存不足自动逐级回落", &tmp.localBlkIdx, CFG_LBLK_COUNT, s_lblLocalBlk },
-        { "双缓冲模式", "开启后分配双缓冲重叠读写，内存吃紧先退单缓冲", &tmp.localDblBuf, 2, s_lblBool },
-        { "预读线程", "Old3DS建议关(同步读)；New3DS建议开(核2, 0x18)", &tmp.localPrefetch, CFG_PF_COUNT, s_lblPrefetch },
-        { "预读提前量槽位", "预读队列深度(1槽/2槽)，内存不足时自动降槽", &tmp.localPrefetchSlots, CFG_PF_SLOT_COUNT, s_lblPfSlot },
-        { "FS 共享优先级", "归档/全局FS/单文件句柄共享：0默认，1~3逐步提权", &tmp.localFsPrioIdx, CFG_FS_PRIO_COUNT, s_lblFsPrio },
-        { "安装刷新节流", "1s定期刷新；不刷新仅结束/报错/取消时刷(保留B取消)", &tmp.localRefreshIdx, CFG_REF_COUNT, s_lblRefresh },
+        { STR_SET_LANG_NAME,    STR_SET_LANG_DESC,    &langIdx,               (int)langCnt,      langLabelPtrs,  NULL },
+        { STR_SET_LPERF_NAME,   STR_SET_LPERF_DESC,   &tmp.localPerfDebug,    2,                 NULL,           s_lblBoolIds },
+        { STR_SET_LBLK_NAME,    STR_SET_LBLK_DESC,    &tmp.localBlkIdx,       CFG_LBLK_COUNT,    s_lblLocalBlk,  NULL },
+        { STR_SET_LDBL_NAME,    STR_SET_LDBL_DESC,    &tmp.localDblBuf,       2,                 NULL,           s_lblBoolIds },
+        { STR_SET_LPF_NAME,     STR_SET_LPF_DESC,     &tmp.localPrefetch,     CFG_PF_COUNT,      NULL,           s_lblPrefetchIds },
+        { STR_SET_LPFSLOT_NAME, STR_SET_LPFSLOT_DESC, &tmp.localPrefetchSlots,CFG_PF_SLOT_COUNT, NULL,           s_lblPfSlotIds },
+        { STR_SET_LFSPRIO_NAME, STR_SET_LFSPRIO_DESC, &tmp.localFsPrioIdx,    CFG_FS_PRIO_COUNT, NULL,           s_lblFsPrioIds },
+        { STR_SET_LREF_NAME,    STR_SET_LREF_DESC,    &tmp.localRefreshIdx,   CFG_REF_COUNT,     NULL,           s_lblRefreshIds },
     };
     cfg_item_t netItems[] = {
-        { "滴答打点(调试)", "开启后在收包/写盘/等队列/刷屏打点显示阶段耗时", &tmp.netPerfDebug, 2, s_lblBool },
-        { "soc 缓冲池", "网络协议栈总池(1M~4M，默认2M)，保存后重启生效", &tmp.netSocBufIdx, CFG_SOC_COUNT, s_lblSocBuf },
-        { "Socket 收发缓冲", "SO_RCVBUF/SO_SNDBUF(16K/32K，默认32K避开64K坑)", &tmp.netSockBufIdx, CFG_SOCK_COUNT, s_lblSockBuf },
-        { "LocalSend 接收缓冲", "LocalSend 内部 HTTP 读缓冲 LS_RX_BUF_SIZE(32K~128K)", &tmp.netLsRxBufIdx, CFG_LSRX_COUNT, s_lblLsRx },
-        { "网络流转单块", "传输引擎单个槽位的数据块大小(128K~2M)", &tmp.netBlkIdx, CFG_NBLK_COUNT, s_lblNetBlk },
-        { "传输引擎槽位数", "0槽为直通；分配失败按32/24/16/8/4/2/0自动回落", &tmp.netSlotsIdx, CFG_NSLOT_COUNT, s_lblNetSlots },
-        { "合批写入上限", "合并连续槽位批量写盘上限(关闭/512K~4M)", &tmp.netBatchIdx, CFG_NBATCH_COUNT, s_lblNetBatch },
-        { "Bridge zlib压缩", "CIA Bridge HTTP压缩开关(需电脑端支持gzip响应)", &tmp.netBridgeZlib, 2, s_lblZlibMode },
-        { "zlib 输入缓冲", "开启zlib时的zIn解压输入缓冲大小(16K~256K)", &tmp.netZlibInIdx, CFG_ZIN_COUNT, s_lblZlibIn },
-        { "zlib 压缩等级", "传给电脑端 CIA Bridge 的压缩等级(0关/1/3/6/9)", &tmp.netZlibLevelIdx, CFG_ZLVL_COUNT, s_lblZlibLvl },
+        { STR_SET_NPERF_NAME,   STR_SET_NPERF_DESC,   &tmp.netPerfDebug,      2,                 NULL,           s_lblBoolIds },
+        { STR_SET_NSOC_NAME,    STR_SET_NSOC_DESC,    &tmp.netSocBufIdx,      CFG_SOC_COUNT,     s_lblSocBuf,    NULL },
+        { STR_SET_NSOCK_NAME,   STR_SET_NSOCK_DESC,   &tmp.netSockBufIdx,     CFG_SOCK_COUNT,    s_lblSockBuf,   NULL },
+        { STR_SET_NLSRX_NAME,   STR_SET_NLSRX_DESC,   &tmp.netLsRxBufIdx,     CFG_LSRX_COUNT,    s_lblLsRx,      NULL },
+        { STR_SET_NBLK_NAME,    STR_SET_NBLK_DESC,    &tmp.netBlkIdx,         CFG_NBLK_COUNT,    s_lblNetBlk,    NULL },
+        { STR_SET_NSLOTS_NAME,  STR_SET_NSLOTS_DESC,  &tmp.netSlotsIdx,       CFG_NSLOT_COUNT,   NULL,           s_lblNetSlotsIds },
+        { STR_SET_NBATCH_NAME,  STR_SET_NBATCH_DESC,  &tmp.netBatchIdx,       CFG_NBATCH_COUNT,  netBatchLabels, NULL },
+        { STR_SET_NZLIB_NAME,   STR_SET_NZLIB_DESC,   &tmp.netBridgeZlib,     2,                 NULL,           s_lblZlibModeIds },
+        { STR_SET_NZIN_NAME,    STR_SET_NZIN_DESC,    &tmp.netZlibInIdx,      CFG_ZIN_COUNT,     s_lblZlibIn,    NULL },
+        { STR_SET_NZLVL_NAME,   STR_SET_NZLVL_DESC,   &tmp.netZlibLevelIdx,   CFG_ZLVL_COUNT,    NULL,           s_lblZlibLvlIds },
     };
 
     const int localCnt = (int)(sizeof(localItems) / sizeof(localItems[0]));
@@ -302,10 +352,10 @@ bool settings_menu_run(void) {
     gfxSetDoubleBuffering(GFX_TOP, true);
     gfxSetDoubleBuffering(GFX_BOTTOM, true);
 
-    int tab = 0; /* 0: 本地块, 1: 网络块 */
+    int tab = 0; /* 0: 常规与本地, 1: 网络传输 */
     int cur = 0;
     bool needTop = true, needBot = true;
-    char statusMsg[80] = "调整后按 [A] 保存，按 [B/SELECT] 返回";
+    uint32_t statusId = STR_SET_STATUS_INIT;
 
     while(aptMainLoop()) {
         hidScanInput();
@@ -330,30 +380,41 @@ bool settings_menu_run(void) {
         if(d & KEY_LEFT) {
             u8* p = items[cur].fieldPtr;
             *p = (u8)((*p + items[cur].count - 1) % items[cur].count);
-            snprintf(statusMsg, sizeof(statusMsg), "已修改（未保存），按 [A] 保存生效");
+            if(p == &langIdx) {
+                snprintf(tmp.lang, sizeof(tmp.lang), "%s", langOpts[langIdx]);
+                app_i18n_apply(tmp.lang);
+            }
+            statusId = STR_SET_STATUS_MOD;
             needTop = true; needBot = true;
         }
         if(d & KEY_RIGHT) {
             u8* p = items[cur].fieldPtr;
             *p = (u8)((*p + 1) % items[cur].count);
-            snprintf(statusMsg, sizeof(statusMsg), "已修改（未保存），按 [A] 保存生效");
+            if(p == &langIdx) {
+                snprintf(tmp.lang, sizeof(tmp.lang), "%s", langOpts[langIdx]);
+                app_i18n_apply(tmp.lang);
+            }
+            statusId = STR_SET_STATUS_MOD;
             needTop = true; needBot = true;
         }
         if(d & KEY_Y) {
             settings_fill_defaults(&tmp);
-            snprintf(statusMsg, sizeof(statusMsg), "已重置为当前机型推荐默认值（按A保存）");
+            langIdx = 0;
+            app_i18n_apply(tmp.lang);
+            statusId = STR_SET_STATUS_RESET;
             needTop = true; needBot = true;
         }
         if(d & KEY_A) {
             g_settings = tmp;
             if(settings_save()) {
                 savedAny = true;
+                app_i18n_apply(g_settings.lang);
                 sound_play_ok();
-                snprintf(statusMsg, sizeof(statusMsg), "已保存并生效！可继续调整或按 [B/SEL] 返回");
+                statusId = STR_SET_STATUS_SAVED;
                 needTop = true; needBot = true;
             } else {
                 sound_play_err();
-                snprintf(statusMsg, sizeof(statusMsg), "保存配置文件失败，请检查 SD 卡");
+                statusId = STR_SET_STATUS_ERR;
                 needBot = true;
             }
         }
@@ -363,30 +424,36 @@ bool settings_menu_run(void) {
             items = (tab == 0) ? localItems : netItems;
             cnt = (tab == 0) ? localCnt : netCnt;
 
+            for(size_t li = 0; li < langCnt; li++) {
+                langLabelPtrs[li] = app_i18n_option_label(langOpts[li], langLabelBufs[li], sizeof(langLabelBufs[li]));
+            }
+            netBatchLabels[0] = TR(STR_VAL_BATCH_OFF);
+
             {
                 fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
                 fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(36, 78, 130));
-                font12_draw_text(GFX_TOP, 10, 6, 220, RGB8(255, 255, 255), "性能与调优设置");
+                font12_draw_text(GFX_TOP, 10, 6, 260, RGB8(255, 255, 255), TR(STR_SET_TITLE));
                 fb_draw_topbar_status();
 
                 fb_fill_rect(GFX_TOP, 10, 28, 186, 18, tab == 0 ? RGB8(59, 130, 246) : RGB8(28, 34, 48));
                 fb_draw_rect_outline(GFX_TOP, 10, 28, 186, 18, tab == 0 ? RGB8(147, 197, 253) : RGB8(58, 68, 90));
-                font12_draw_text(GFX_TOP, 44, 31, 140, RGB8(255, 255, 255), "本地 CIA 安装 (L)");
+                font12_draw_text(GFX_TOP, 22, 31, 166, RGB8(255, 255, 255), TR(STR_SET_TAB_LOCAL));
 
                 fb_fill_rect(GFX_TOP, 204, 28, 186, 18, tab == 1 ? RGB8(16, 135, 100) : RGB8(28, 34, 48));
                 fb_draw_rect_outline(GFX_TOP, 204, 28, 186, 18, tab == 1 ? RGB8(110, 231, 183) : RGB8(58, 68, 90));
-                font12_draw_text(GFX_TOP, 248, 31, 140, RGB8(255, 255, 255), "网络传输 (R)");
+                font12_draw_text(GFX_TOP, 228, 31, 152, RGB8(255, 255, 255), TR(STR_SET_TAB_NET));
 
                 int step = (cnt > 9) ? 18 : 20;
                 for(int i = 0; i < cnt; i++) {
                     int y = 50 + i * step;
                     bool sel = (i == cur);
                     if(sel) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 62, 105));
-                    font12_draw_text(GFX_TOP, 14, y, 165, sel ? RGB8(255, 255, 255) : RGB8(215, 225, 238), items[i].name);
+                    font12_draw_text(GFX_TOP, 14, y, 165, sel ? RGB8(255, 255, 255) : RGB8(215, 225, 238), TR(items[i].nameId));
 
                     u8 val = *(items[i].fieldPtr);
+                    const char* lbl = items[i].trLabelIds ? TR(items[i].trLabelIds[val]) : items[i].rawLabels[val];
                     char vbuf[48];
-                    snprintf(vbuf, sizeof(vbuf), "< %s >", items[i].labels[val]);
+                    snprintf(vbuf, sizeof(vbuf), "< %s >", lbl ? lbl : "");
                     font12_draw_text(GFX_TOP, 182, y, 130, sel ? RGB8(134, 239, 172) : RGB8(147, 197, 253), vbuf);
                     draw_slider_bar(318, y + 4, 68, (int)val, items[i].count, sel);
                 }
@@ -401,22 +468,19 @@ bool settings_menu_run(void) {
                 fb_draw_rect_outline(GFX_BOTTOM, 10, 10, 300, 44, RGB8(52, 64, 88));
                 char sysLine[128];
                 snprintf(sysLine, sizeof(sysLine),
-                    "机型: %s   CPU限制: 30%%\n应用内存: 已用 %.1f / 剩余 %.1f MiB",
+                    TR(STR_SET_SYS_FMT),
                     n3ds ? "New 3DS (804MHz)" : "Old 3DS",
                     memUsed / 1048576.0, memFree / 1048576.0);
                 font12_draw_text(GFX_BOTTOM, 16, 16, 288, RGB8(147, 197, 253), sysLine);
 
                 fb_fill_rect(GFX_BOTTOM, 10, 62, 300, 74, RGB8(26, 32, 46));
                 fb_draw_rect_outline(GFX_BOTTOM, 10, 62, 300, 74, RGB8(52, 64, 88));
-                font12_draw_text(GFX_BOTTOM, 16, 68, 288, RGB8(253, 186, 116), items[cur].name);
-                font12_draw_text(GFX_BOTTOM, 16, 86, 288, RGB8(226, 232, 240), items[cur].desc);
+                font12_draw_text(GFX_BOTTOM, 16, 68, 288, RGB8(253, 186, 116), TR(items[cur].nameId));
+                font12_draw_text(GFX_BOTTOM, 16, 86, 288, RGB8(226, 232, 240), TR(items[cur].descId));
 
-                font12_draw_text(GFX_BOTTOM, 12, 146, 296, RGB8(134, 239, 172), statusMsg);
+                font12_draw_text(GFX_BOTTOM, 12, 146, 296, RGB8(134, 239, 172), TR(statusId));
 
-                font12_draw_text(GFX_BOTTOM, 12, 174, 296, RGB8(148, 163, 184),
-                    "[上/下] 选项   [左/右] 调档   [L/R] 切分页\n"
-                    "[Y] 恢复推荐默认   [A] 保存(不退出)\n"
-                    "[B / SELECT] 返回上一界面");
+                font12_draw_text(GFX_BOTTOM, 12, 174, 296, RGB8(148, 163, 184), TR(STR_SET_HINT));
             }
 
             gfxFlushBuffers();
@@ -425,5 +489,6 @@ bool settings_menu_run(void) {
         gspWaitForVBlank();
     }
 
+    app_i18n_apply(g_settings.lang);
     return savedAny;
 }

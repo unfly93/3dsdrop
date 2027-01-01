@@ -1,4 +1,5 @@
 #include "transfer_engine.h"
+#include "app_i18n.h"
 #include "cia_install.h"
 #include "settings.h"
 #include <errno.h>
@@ -199,7 +200,7 @@ static bool alloc_direct_block(te_session_t* s, fb_report_t* rep) {
         s->storage = (u8*)memalign(0x1000, cur);
         if(s->storage) {
             if(cur < want) {
-                fb_report_add(rep, "单块:%luK->%luK(内存不足)",
+                fb_report_add(rep, TR(STR_TE_DEG_BLK_OOM_FMT),
                     (unsigned long)(want / 1024), (unsigned long)(cur / 1024));
             }
             s->blockSize = cur;
@@ -226,7 +227,7 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
 
     if(tele) {
         snprintf(tele->currentFile, sizeof(tele->currentFile), "%s", relName);
-        snprintf(tele->statusText, sizeof(tele->statusText), s->isCia ? "安装 CIA 中..." : "保存文件中...");
+        snprintf(tele->statusText, sizeof(tele->statusText), "%s", s->isCia ? TR(STR_TE_ST_INSTALLING) : TR(STR_TE_ST_SAVING));
         tele->degradeReport[0] = '\0';
         tele->processed = 0; tele->total = totalSize; tele->bytesPerSec = 0;
         tele->queueUsed = 0; tele->queueSlots = 0; tele->waitFullCount = 0;
@@ -278,7 +279,7 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
     if(reqSlots == 0) {
         /* 0槽: 明确走单次/直通流转路径，不分配环形队列与后台写线程 */
         if(!alloc_direct_block(s, &rep)) {
-            snprintf(errOut, errSize, "Slot OOM (直通缓冲分配失败)");
+            snprintf(errOut, errSize, "%s", TR(STR_TE_ERR_DIRECT_OOM));
             te_session_end(s, false, totalSize, errOut, errSize);
             return false;
         }
@@ -308,24 +309,24 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
 
         if(s->asyncEnabled) {
             if(s->blockSize < origBlk) {
-                fb_report_add(&rep, "单块:%luK->%luK(连续内存不足)",
+                fb_report_add(&rep, TR(STR_TE_DEG_BLK_CONTIG_FMT),
                     (unsigned long)(origBlk / 1024), (unsigned long)(s->blockSize / 1024));
             }
             if(s->slotCount < reqSlots) {
-                fb_report_add(&rep, "槽位:%lu->%lu(%s)",
+                fb_report_add(&rep, TR(STR_TE_DEG_SLOTS_FMT),
                     (unsigned long)reqSlots, (unsigned long)s->slotCount,
-                    (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
+                    (sawThFail && !sawMemFail) ? TR(STR_TE_REASON_THREAD) : TR(STR_TE_REASON_MEM));
             }
         } else {
             s->blockSize = origBlk;
             if(!alloc_direct_block(s, &rep)) {
-                snprintf(errOut, errSize, "Slot OOM (0槽128K失败)");
+                snprintf(errOut, errSize, "%s", TR(STR_TE_ERR_ZERO_OOM));
                 te_session_end(s, false, totalSize, errOut, errSize);
                 return false;
             }
-            fb_report_add(&rep, "槽位:%lu->0直通(%s)",
+            fb_report_add(&rep, TR(STR_TE_DEG_DIRECT_FMT),
                 (unsigned long)reqSlots,
-                (sawThFail && !sawMemFail) ? "线程不足" : "内存不足");
+                (sawThFail && !sawMemFail) ? TR(STR_TE_REASON_THREAD) : TR(STR_TE_REASON_MEM));
         }
     }
 

@@ -1,4 +1,5 @@
 #include "cia_browser.h"
+#include "app_i18n.h"
 #include "cia_install.h"
 #include "font12.h"
 #include "sound.h"
@@ -237,17 +238,13 @@ static void cb_draw_install_ui(
 
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
     fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(124, 58, 237));
-    font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "本地安装 CIA");
+    font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), TR(STR_CB_INSTALL_TITLE));
     fb_draw_topbar_status();
 
     char info[640];
     snprintf(info, sizeof(info),
-        "%s(%s)  [%s]\n"
-        "文件: %.30s\n"
-        "进度: %.2f / %.2f MiB (%.1f%%)\n"
-        "均速: %.2f MiB/s   耗时: %.1f 秒\n"
-        "内存: 用%.1f/剩%.1f MiB  缓冲: %.2f MiB",
-        stage, delAfter ? "装并删" : "安装", modeTag,
+        TR(STR_CB_INST_INFO_FMT),
+        stage, delAfter ? TR(STR_CB_INST_ACT_DEL) : TR(STR_CB_INST_ACT), modeTag,
         name,
         (double)off / 1048576.0, (double)fsz / 1048576.0,
         fsz ? ((double)off * 100.0 / (double)fsz) : 0.0,
@@ -257,7 +254,7 @@ static void cb_draw_install_ui(
 
     if(fb_report_has(rep)) {
         char rline[128];
-        snprintf(rline, sizeof(rline), "降级: %.46s", fb_report_text(rep));
+        snprintf(rline, sizeof(rline), TR(STR_CB_DEG_LINE_FMT), fb_report_text(rep));
         y = font12_draw_text(GFX_TOP, 14, y + 2, 372, RGB8(251, 191, 36), rline);
     }
 
@@ -268,15 +265,14 @@ static void cb_draw_install_ui(
         double drawS = (double)drawTicks / (double)SYSCLOCK_ARM11;
         char pline[160];
         snprintf(pline, sizeof(pline),
-            "打点: SD %.2fs  AM %.2fs  等 %.2fs  刷 %.2fs\n"
-            "总耗时: %llu ms   已搬运块: %lu",
+            TR(STR_CB_PERF_FMT),
             sdS, amS, waitS, drawS,
             (unsigned long long)(now >= t0 ? (now - t0) : 0),
             (unsigned long)blkCnt);
         font12_draw_text(GFX_TOP, 14, y + 2, 372, RGB8(147, 197, 253), pline);
     }
 
-    font12_draw_text(GFX_TOP, 14, 184, 372, RGB8(148, 163, 184), "[长按B] 取消安装");
+    font12_draw_text(GFX_TOP, 14, 184, 372, RGB8(148, 163, 184), TR(STR_CB_HOLD_B_CANCEL));
     fb_draw_progress(GFX_TOP, 14, 204, 372, 20, fsz ? (float)off / (float)fsz : 0.0f,
         RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
     if(botSync && *botSync > 0) {
@@ -286,13 +282,10 @@ static void cb_draw_install_ui(
         fb_draw_rect_outline(GFX_BOTTOM, 10, 14, 300, 76, RGB8(64, 78, 108));
         char binfo[256];
         snprintf(binfo, sizeof(binfo),
-            "模式: %s\n"
-            "应用内存: 已用 %.1f / 剩余 %.1f MiB\n"
-            "实际缓冲: %.2f MiB   滴答调试: %s",
-            modeTag, mUsed, mFree, bMib, showPerf ? "开" : "关");
+            TR(STR_CB_BOT_INST_FMT),
+            modeTag, mUsed, mFree, bMib, showPerf ? TR(STR_VAL_ON) : TR(STR_VAL_OFF));
         font12_draw_text(GFX_BOTTOM, 18, 22, 284, RGB8(215, 226, 240), binfo);
-        font12_draw_text(GFX_BOTTOM, 14, 112, 292, RGB8(148, 163, 184),
-            "安装期间已禁止系统休眠\n按 [B] 可随时取消安装\n结束后自动返回列表并写入日志");
+        font12_draw_text(GFX_BOTTOM, 14, 112, 292, RGB8(148, 163, 184), TR(STR_CB_BOT_INST_HINT));
     }
     gfxFlushBuffers();
     gfxSwapBuffers();
@@ -328,7 +321,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     int reqPfSlots = (int)g_cfgPrefetchSlots[reqPfSlotIdx];
     bool reqPrefetch = (g_settings.localPrefetch == CFG_PF_CORE2);
     bool canPrefetch = reqPrefetch && isN3ds;
-    if(reqPrefetch && !isN3ds) fb_report_add(&rep, "预读:Old3DS无核2->同步");
+    if(reqPrefetch && !isN3ds) fb_report_add(&rep, "%s", TR(STR_CB_DEG_OLD3DS));
     int reqBufCnt = (reqDbl && canPrefetch) ? (1 + reqPfSlots) : 1;
     int fsPrioIdx = (g_settings.localFsPrioIdx < CFG_FS_PRIO_COUNT) ? g_settings.localFsPrioIdx : 0;
     /* 线程优先级固定默认 0x18 */
@@ -349,8 +342,8 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
             if(cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[reqBlkIdx], cnt)) {
                 actualBufCnt = cnt;
                 allocated = true;
-                if(cnt >= 2) fb_report_add(&rep, "预读槽:%d->%d(内存不足)", reqBufCnt - 1, cnt - 1);
-                else fb_report_add(&rep, "多缓冲->单缓冲(内存不足)");
+                if(cnt >= 2) fb_report_add(&rep, TR(STR_CB_DEG_PF_SLOT_FMT), reqBufCnt - 1, cnt - 1);
+                else fb_report_add(&rep, "%s", TR(STR_CB_DEG_MULTI_TO_SINGLE));
                 break;
             }
         }
@@ -365,10 +358,10 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
             }
             if(allocated) {
                 if(reqBufCnt >= 2) {
-                    fb_report_add(&rep, "缓冲:%s×%d->%s单缓冲(内存不足)",
+                    fb_report_add(&rep, TR(STR_CB_DEG_BUFM_FMT),
                         s_cbBlkNames[reqBlkIdx], reqBufCnt, s_cbBlkNames[actualBlkIdx]);
                 } else {
-                    fb_report_add(&rep, "缓冲:%s->%s(内存不足)",
+                    fb_report_add(&rep, TR(STR_CB_DEG_BUFS_FMT),
                         s_cbBlkNames[reqBlkIdx], s_cbBlkNames[actualBlkIdx]);
                 }
             }
@@ -376,8 +369,8 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
     }
 
     if(!allocated) {
-        snprintf(err, errSz, "内存不足(128K分配失败)");
-        cb_log(c, "[失败] 内存不足: 128K仍无法分配");
+        snprintf(err, errSz, "%s", TR(STR_CB_ERR_OOM_128K));
+        cb_log(c, TR(STR_CB_LOG_OOM_128K));
         sound_play_err();
         return false;
     }
@@ -454,28 +447,28 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, 0x18, 2, false);
                 if(!pfTh) {
                     pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, 0x30, 2, false);
-                    if(pfTh) fb_report_add(&rep, "预读优先级->0x30");
+                    if(pfTh) fb_report_add(&rep, "%s", TR(STR_CB_DEG_PF_PRIO));
                 }
                 if(pfTh) {
                     pfActive = true;
                 } else {
-                    fb_report_add(&rep, "预读线程失败->同步");
+                    fb_report_add(&rep, "%s", TR(STR_CB_DEG_PF_FAIL));
                 }
             }
 
             char pfTag[24];
-            if(pfActive) snprintf(pfTag, sizeof(pfTag), " 核2×%d槽", actualBufCnt - 1);
-            else snprintf(pfTag, sizeof(pfTag), "%s", actualBufCnt >= 2 ? " 双缓同步" : " 单缓同步");
+            if(pfActive) snprintf(pfTag, sizeof(pfTag), TR(STR_CB_TAG_CORE2_FMT), actualBufCnt - 1);
+            else snprintf(pfTag, sizeof(pfTag), "%s", actualBufCnt >= 2 ? TR(STR_CB_TAG_DBL_SYNC) : TR(STR_CB_TAG_SGL_SYNC));
             snprintf(modeTag, sizeof(modeTag), "%s%s%s%s",
                 s_cbBlkNames[actualBlkIdx], pfTag,
-                refMs == 0 ? " 不刷新" : "",
+                refMs == 0 ? TR(STR_CB_TAG_NOREF) : "",
                 perfDebug ? " DBG" : "");
 
             /* 进入搬运循环前先画 1 帧，确保不刷新模式下也有清晰起始提示 */
             int instBotSync = 2;
             {
                 u64 dk0 = svcGetSystemTick();
-                cb_draw_install_ui("正在安装", name, delAfter, modeTag, 0, fsz, t0, t0,
+                cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), name, delAfter, modeTag, 0, fsz, t0, t0,
                     allocBytes, &rep, perfDebug, syncReadTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt, &instBotSync);
                 drawTicks += (svcGetSystemTick() - dk0);
                 lastDraw = t0;
@@ -485,7 +478,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
             while(ok && off < fsz && aptMainLoop()) {
                 hidScanInput();
                 if((hidKeysDown() | hidKeysHeld()) & KEY_B) {
-                    ok = false; canceled = true; snprintf(err, errSz, "已取消安装"); break;
+                    ok = false; canceled = true; snprintf(err, errSz, "%s", TR(STR_CB_ERR_CANCELED)); break;
                 }
 
                 u64 wk0 = svcGetSystemTick();
@@ -493,7 +486,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 Result wRes = FSFILE_Write(amh, &wr, off, bufs[curSlot], curGot, 0);
                 amWriteTicks += (svcGetSystemTick() - wk0);
                 if(R_FAILED(wRes) || wr != curGot) {
-                    ok = false; snprintf(err, errSz, "写入失败 0x%08lX", (unsigned long)wRes); break;
+                    ok = false; snprintf(err, errSz, TR(STR_CB_ERR_WRITE_FMT), (unsigned long)wRes); break;
                 }
                 off += wr;
                 blkCnt++;
@@ -508,7 +501,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                         LightLock_Unlock(&pf.lock);
                     }
                     u64 dk0 = svcGetSystemTick();
-                    cb_draw_install_ui("正在安装", name, delAfter, modeTag, off, fsz, t0, now,
+                    cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), name, delAfter, modeTag, off, fsz, t0, now,
                         allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt, &instBotSync);
                     drawTicks += (svcGetSystemTick() - dk0);
                 }
@@ -532,7 +525,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                         /* inUse 保持不变：该槽位从队列转为主线程持有 */
                     } else {
                         ok = false;
-                        snprintf(err, errSz, "预读失败 0x%08lX", (unsigned long)pf.readRes);
+                        snprintf(err, errSz, TR(STR_CB_ERR_PF_FMT), (unsigned long)pf.readRes);
                     }
                     LightLock_Unlock(&pf.lock);
                     waitPfTicks += (svcGetSystemTick() - lk0);
@@ -543,7 +536,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                     Result rr = FSFILE_Read(fh, &curGot, off, bufs[curSlot], want);
                     syncReadTicks += (svcGetSystemTick() - rk);
                     if(R_FAILED(rr) || curGot == 0) {
-                        ok = false; snprintf(err, errSz, "读取失败 0x%08lX", (unsigned long)rr); break;
+                        ok = false; snprintf(err, errSz, TR(STR_CB_ERR_READ_FMT), (unsigned long)rr); break;
                     }
                 }
             }
@@ -554,7 +547,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
             {
                 u64 now = osGetTime();
                 u64 totalSdTicks = syncReadTicks + pf.sdReadTicks;
-                const char* endStage = ok ? "收尾/Seed..." : (canceled ? "已取消" : "安装失败");
+                const char* endStage = ok ? TR(STR_CB_STAGE_FINISHING) : (canceled ? TR(STR_CB_STAGE_CANCELED) : TR(STR_CB_STAGE_FAILED));
                 u64 dk0 = svcGetSystemTick();
                 cb_draw_install_ui(endStage, name, delAfter, modeTag, off, fsz, t0, now,
                     allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt, &instBotSync);
@@ -570,7 +563,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
             /* 记录浓缩降级报告与调试打点结果到下屏日志 */
             if(fb_report_has(&rep)) {
                 char rmsg[120];
-                snprintf(rmsg, sizeof(rmsg), "[降级] %.108s", fb_report_text(&rep));
+                snprintf(rmsg, sizeof(rmsg), TR(STR_LOG_DEGRADE_FMT), fb_report_text(&rep));
                 cb_log(c, rmsg);
             }
             if(perfDebug) {
@@ -580,15 +573,15 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 double waitS = (double)waitPfTicks  / (double)SYSCLOCK_ARM11;
                 double drawS = (double)drawTicks    / (double)SYSCLOCK_ARM11;
                 char pmsg[120];
-                snprintf(pmsg, sizeof(pmsg), "[打点] %.1fs SD:%.2f AM:%.2f 等:%.2f 刷:%.2f",
+                snprintf(pmsg, sizeof(pmsg), TR(STR_CB_LOG_PERF_FMT),
                     totalMs / 1000.0, sdS, amS, waitS, drawS);
                 cb_log(c, pmsg);
             }
         } else if(!err[0]) {
-            snprintf(err, errSz, "首块读取失败 0x%08lX", (unsigned long)rFirst);
+            snprintf(err, errSz, TR(STR_CB_ERR_FIRST_READ_FMT), (unsigned long)rFirst);
         }
     } else {
-        snprintf(err, errSz, "打开文件失败");
+        snprintf(err, errSz, "%s", TR(STR_CB_ERR_OPEN));
     }
 
     if(fh) FSFILE_Close(fh);
@@ -603,9 +596,9 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
 static void cb_draw_top_list(cb_ctx_t* c) {
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
     fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(124, 58, 237));
-    font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), "本地 CIA 安装器");
+    font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), TR(STR_CB_LIST_TITLE));
     fb_draw_topbar_status();
-    if(c->count == 0) font12_draw_text(GFX_TOP, 14, 48, 372, RGB8(148, 163, 184), "当前目录没有子文件夹或文件\n按 [B] 返回上一级");
+    if(c->count == 0) font12_draw_text(GFX_TOP, 14, 48, 372, RGB8(148, 163, 184), TR(STR_CB_EMPTY_DIR));
     int top = c->cur >= 10 ? c->cur - 9 : 0;
     for(int i = top; i < c->count && i < top + 10; i++) {
         int y = 30 + (i - top) * 20;
@@ -620,7 +613,7 @@ static void cb_draw_top_list(cb_ctx_t* c) {
 static void cb_draw_bot_panel(cb_ctx_t* c) {
     fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
     char pathHdr[128];
-    snprintf(pathHdr, sizeof(pathHdr), "路径: %.36s (%d项)", c->cwd, c->count);
+    snprintf(pathHdr, sizeof(pathHdr), TR(STR_CB_PATH_FMT), c->cwd, c->count);
     font12_draw_text(GFX_BOTTOM, 10, 6, 300, RGB8(147, 197, 253), pathHdr);
 
     u32 _mUsedB = 0, _mFreeB = 0; settings_get_heap_mem(&_mUsedB, &_mFreeB, NULL);
@@ -628,17 +621,16 @@ static void cb_draw_bot_panel(cb_ctx_t* c) {
     double mFree = (double)_mFreeB / 1048576.0;
     double cfgBuf = (double)cb_calc_cfg_buf_bytes() / 1048576.0;
     char memLine[128];
-    snprintf(memLine, sizeof(memLine), "内存:用%.1f/剩%.1fM  配置缓冲:%.2fM", mUsed, mFree, cfgBuf);
+    snprintf(memLine, sizeof(memLine), TR(STR_CB_MEM_FMT), mUsed, mFree, cfgBuf);
     font12_draw_text(GFX_BOTTOM, 10, 22, 300, RGB8(134, 239, 172), memLine);
 
-    font12_draw_text(GFX_BOTTOM, 10, 38, 300, RGB8(196, 181, 253), "操作日志:");
+    font12_draw_text(GFX_BOTTOM, 10, 38, 300, RGB8(196, 181, 253), TR(STR_LOG_HEADER));
     int ly = 54;
     int startLog = (c->logCnt > 7) ? (c->logCnt - 7) : 0;
     for(int i = startLog; i < c->logCnt && ly < 182; i++) {
         ly = font12_draw_text(GFX_BOTTOM, 10, ly, 300, RGB8(215, 226, 240), c->logs[i]);
     }
-    font12_draw_text(GFX_BOTTOM, 10, 192, 300, RGB8(148, 163, 184),
-        "[A]安装/进入 [X]装并删 [Y]删 [SEL]设置\n[L/R]翻页  [B]上级/返回  [START]退出");
+    font12_draw_text(GFX_BOTTOM, 10, 192, 300, RGB8(148, 163, 184), TR(STR_CB_HINT));
 }
 
 static bool cb_confirm(cb_ctx_t* c, const char* title, const char* name, u32 col) {
@@ -646,7 +638,7 @@ static bool cb_confirm(cb_ctx_t* c, const char* title, const char* name, u32 col
     cb_draw_bot_panel(c);
     fb_fill_rect(GFX_BOTTOM, 16, 70, 288, 96, RGB8(30, 36, 50));
     fb_draw_rect_outline(GFX_BOTTOM, 16, 70, 288, 96, col);
-    char msg[320]; snprintf(msg, sizeof(msg), "%s\n%.36s\n\n[A] 确认    [B] 取消", title, name);
+    char msg[320]; snprintf(msg, sizeof(msg), TR(STR_CB_CONFIRM_FMT), title, name);
     font12_draw_text(GFX_BOTTOM, 26, 82, 268, RGB8(255, 220, 220), msg);
     gfxFlushBuffers();
     gfxSwapBuffers();
@@ -681,7 +673,7 @@ void cia_browser_run(void) {
     cb_norm_cwd(c->cwd);
     cb_scan(c, 0);
     if(c->count == 0 && strcmp(c->cwd, "/") != 0) { strcpy(c->cwd, "/"); cb_scan(c, 0); }
-    { char initMsg[120]; snprintf(initMsg, sizeof(initMsg), "[启动目录 %d项] %s", c->count, c->cwd); cb_log(c, initMsg); }
+    { char initMsg[120]; snprintf(initMsg, sizeof(initMsg), TR(STR_CB_LOG_INIT_DIR_FMT), c->count, c->cwd); cb_log(c, initMsg); }
 
     hidScanInput(); hidKeysDown();
     int topSync = 2, botSync = 2;
@@ -723,28 +715,28 @@ void cia_browser_run(void) {
                     if(R_FAILED(sr)) {
                         snprintf(c->cwd, sizeof(c->cwd), "%s", prevCwd);
                         cb_scan_ex(c, prevCur);
-                        snprintf(lm, sizeof(lm), "[进目录失败 %08lX] %s", (unsigned long)sr, full);
+                        snprintf(lm, sizeof(lm), TR(STR_CB_LOG_OPEN_DIR_ERR_FMT), (unsigned long)sr, full);
                     } else {
-                        snprintf(lm, sizeof(lm), "[目录 %d项] %s", c->count, c->cwd);
+                        snprintf(lm, sizeof(lm), TR(STR_CB_LOG_DIR_FMT), c->count, c->cwd);
                     }
                     cb_log(c, lm);
                     topSync = 2; botSync = 2;
                 } else if(isCia) {
                     botSync = 2;
-                    if(cb_confirm(c, "确认安装以下 CIA?", it->name, RGB8(59, 130, 246))) {
+                    if(cb_confirm(c, TR(STR_CB_CONFIRM_INSTALL), it->name, RGB8(59, 130, 246))) {
                         char err[128] = {0}, lm[88];
                         bool ok = cb_install_one(c, full, it->name, false, err, sizeof(err));
-                        snprintf(lm, sizeof(lm), ok ? "[已安装] %.60s" : "[失败] %s", ok ? it->name : err);
+                        snprintf(lm, sizeof(lm), ok ? TR(STR_CB_LOG_INSTALLED_FMT) : TR(STR_CB_LOG_FAIL_FMT), ok ? it->name : err);
                         cb_log(c, lm);
                     }
                     topSync = 2; botSync = 2;
                 }
             } else if((d & KEY_X) && isCia) {
                 botSync = 2;
-                if(cb_confirm(c, "确认安装并删除以下 CIA?", it->name, RGB8(245, 158, 11))) {
+                if(cb_confirm(c, TR(STR_CB_CONFIRM_INST_DEL), it->name, RGB8(245, 158, 11))) {
                     char err[128] = {0}, lm[88];
                     bool ok = cb_install_one(c, full, it->name, true, err, sizeof(err));
-                    snprintf(lm, sizeof(lm), ok ? "[装并删] %.60s" : "[失败] %s", ok ? it->name : err);
+                    snprintf(lm, sizeof(lm), ok ? TR(STR_CB_LOG_INST_DEL_FMT) : TR(STR_CB_LOG_FAIL_FMT), ok ? it->name : err);
                     cb_log(c, lm);
                     if(ok) cb_scan(c, c->cur);
                 }
@@ -752,15 +744,15 @@ void cia_browser_run(void) {
             } else if(d & KEY_Y) {
                 botSync = 2;
                 int delIdx = c->cur;
-                if(cb_confirm(c, it->isDir ? "确认删除文件夹(含内部文件)?" : "确认删除以下文件?", it->name, RGB8(239, 68, 68))) {
+                if(cb_confirm(c, it->isDir ? TR(STR_CB_CONFIRM_DEL_DIR) : TR(STR_CB_CONFIRM_DEL_FILE), it->name, RGB8(239, 68, 68))) {
                     Result dr = it->isDir ? cb_del_dir_rec(c->arch, full) : cb_del_file(c->arch, full);
                     char lm[88];
                     if(R_SUCCEEDED(dr)) {
-                        snprintf(lm, sizeof(lm), "[已删除] %s", full);
+                        snprintf(lm, sizeof(lm), TR(STR_WEB_LOG_DEL_FMT), full);
                         cb_log(c, lm);
                         cb_scan_ex(c, delIdx);
                     } else {
-                        snprintf(lm, sizeof(lm), "[删失败 %08lX] %s", (unsigned long)dr, full);
+                        snprintf(lm, sizeof(lm), TR(STR_CB_LOG_DEL_ERR_FMT), (unsigned long)dr, full);
                         cb_log(c, lm);
                     }
                 }

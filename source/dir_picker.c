@@ -1,4 +1,5 @@
 #include "dir_picker.h"
+#include "app_i18n.h"
 #include "font12.h"
 #include <3ds.h>
 #include <stdio.h>
@@ -140,7 +141,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             SwkbdState swkbd;
             char buf[256] = {0};
             swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
-            swkbdSetHintText(&swkbd, "输入新目录 (如 sdmc:/roms)");
+            swkbdSetHintText(&swkbd, TR(STR_DIR_SWKBD_HINT));
             swkbdSetInitialText(&swkbd, "sdmc:/");
             swkbdSetValidation(&swkbd, SWKBD_NOTEMPTY_NOTBLANK, 0, 0);
             if(swkbdInputText(&swkbd, buf, sizeof(buf)) == SWKBD_BUTTON_CONFIRM && buf[0]) {
@@ -168,7 +169,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
             fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
             char hd[64];
-            snprintf(hd, sizeof(hd), "自定义目录列表 (%d/%d)", dirCount, DP_MAX_DIRS);
+            snprintf(hd, sizeof(hd), TR(STR_DIR_TITLE_FMT), dirCount, DP_MAX_DIRS);
             font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), hd);
             fb_draw_topbar_status();
 
@@ -182,14 +183,8 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             }
 
             fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
-            font12_draw_text(GFX_BOTTOM, 14, 24, 292, RGB8(140, 190, 255), "目录列表操作:");
-            font12_draw_text(GFX_BOTTOM, 14, 52, 292, RGB8(230, 236, 245),
-                "[上/下] 选择目录\n"
-                "[A] 设为当前保存目录\n"
-                "[X] 添加新目录\n"
-                "[Y] 删除选中目录\n"
-                "[L / R] 上移 / 下移顺序\n"
-                "[B] 保存并返回");
+            font12_draw_text(GFX_BOTTOM, 14, 24, 292, RGB8(140, 190, 255), TR(STR_DIR_OPS_TITLE));
+            font12_draw_text(GFX_BOTTOM, 14, 52, 292, RGB8(230, 236, 245), TR(STR_DIR_OPS_HINT));
             gfxFlushBuffers();
             gfxSwapBuffers();
         }

@@ -1,10 +1,10 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="dark light">
-<title>3DSDrop 文件管理</title>
+<title>3DSDrop</title>
 <style>
 :root{
   --bg:#12161f;--card:#1b2230;--ink:#e6ecf5;--muted:#94a3b8;--line:#2d374b;
@@ -253,6 +253,194 @@ const store = {
   set(k, v){ try { localStorage.setItem('ls3ds.' + k, JSON.stringify(v)); } catch(e){} }
 };
 
+const I18N = {
+  en: {
+    title: '3DSDrop File Manager',
+    lang: 'Language',
+    langAuto: 'Auto',
+    errConnect: 'Cannot connect to 3DS console',
+    errPrefix: 'Failed: {msg}',
+    errReadDir: 'Failed to read folder: {msg}',
+    errMove: 'Move failed: {msg}',
+    ok: 'OK',
+    cancel: 'Cancel',
+    searchPlaceholder: 'Search this folder',
+    refresh: 'Refresh',
+    newFolder: 'New folder',
+    uploadFiles: 'Upload files',
+    uploadFolder: 'Upload folder',
+    uploadFolderShort: 'Folder',
+    upload: 'Upload',
+    paste: 'Paste',
+    pasteHere: 'Paste here',
+    selectAll: 'Select all',
+    open: 'Open',
+    download: 'Download',
+    cut: 'Cut',
+    rename: 'Rename',
+    del: 'Delete',
+    selectedCount: '{n} selected',
+    clearSel: 'Clear selection',
+    sort: 'Sort',
+    sortName: 'Name',
+    sortSize: 'Size',
+    switchView: 'Switch view',
+    noMatches: 'No matching items',
+    emptyFolder: 'This folder is empty',
+    emptyHint: 'Drop files or folders here to upload, or click "Upload" above.',
+    size: 'Size',
+    type: 'Type',
+    path: 'Path',
+    newFolderPrompt: 'Enter new folder name',
+    renamePrompt: 'Enter new name',
+    renamed: 'Renamed',
+    delOneConfirm: 'Delete "{name}"? This action cannot be undone.',
+    delManyConfirm: 'Delete {n} selected items? This action cannot be undone.',
+    deleted: 'Deleted',
+    pendingMove: '{n} to move',
+    movedCount: 'Moved {n} item(s)',
+    dropUploadTo: 'Drop to upload to {dst}',
+    sdRoot: 'SD root',
+    queued: 'Queued',
+    installingPrefix: 'Installing · {n}',
+    uploadingPrefix: 'Uploading · {n}',
+    installedToast: 'Installed: {name}',
+    uploadFailedCount: '{n} file(s) failed to transfer',
+    uploadDone: 'Transfer complete',
+    ciaMultiTitle: 'Multiple CIA files detected',
+    ciaOneTitle: 'CIA file detected',
+    ciaMultiSub: '{n} CIA files',
+    ciaMultiDesc: 'Install all to 3DS? Choose "Save here" to copy them to the current folder without installing.',
+    ciaOneDesc: 'Install to 3DS? Choose "Save here" to copy it to the current folder without installing.',
+    saveHere: 'Save here',
+    installAll: 'Install all',
+    install: 'Install',
+    type_folder: 'Folder',
+    type_text: 'Text',
+    type_code: 'Code / Config',
+    type_image: 'Image',
+    type_audio: 'Audio',
+    type_video: 'Video',
+    type_archive: 'Archive',
+    type_program: 'Homebrew',
+    type_rom: 'Game ROM',
+    type_save: 'Save Data',
+    type_cia: 'CIA Package',
+    type_ticket: 'Ticket',
+    type_file: 'File'
+  },
+  'zh-CN': {
+    title: '3DSDrop 文件管理',
+    lang: '语言',
+    langAuto: '自动',
+    errConnect: '无法连接到 3DS 主机',
+    errPrefix: '失败: {msg}',
+    errReadDir: '读取目录失败: {msg}',
+    errMove: '移动失败: {msg}',
+    ok: '确定',
+    cancel: '取消',
+    searchPlaceholder: '搜索当前目录',
+    refresh: '刷新',
+    newFolder: '新建文件夹',
+    uploadFiles: '上传文件',
+    uploadFolder: '上传文件夹',
+    uploadFolderShort: '传文件夹',
+    upload: '上传',
+    paste: '粘贴',
+    pasteHere: '粘贴到此处',
+    selectAll: '全选',
+    open: '打开',
+    download: '下载',
+    cut: '剪切',
+    rename: '重命名',
+    del: '删除',
+    selectedCount: '已选 {n} 项',
+    clearSel: '取消选择',
+    sort: '排序',
+    sortName: '名称',
+    sortSize: '大小',
+    switchView: '切换视图',
+    noMatches: '没有匹配项',
+    emptyFolder: '当前文件夹为空',
+    emptyHint: '拖拽文件或文件夹到此处上传，或点击右上角“上传”。',
+    size: '大小',
+    type: '类型',
+    path: '路径',
+    newFolderPrompt: '输入新文件夹名称',
+    renamePrompt: '输入新名称',
+    renamed: '已重命名',
+    delOneConfirm: '确定删除 "{name}"？此操作无法撤销。',
+    delManyConfirm: '确定删除选中的 {n} 项？此操作无法撤销。',
+    deleted: '已删除',
+    pendingMove: '待移动 {n} 项',
+    movedCount: '已移动 {n} 项',
+    dropUploadTo: '松开上传到 {dst}',
+    sdRoot: 'SD 根目录',
+    queued: '排队中',
+    installingPrefix: '安装中 · {n}',
+    uploadingPrefix: '上传中 · {n}',
+    installedToast: '已安装: {name}',
+    uploadFailedCount: '有 {n} 个文件传输失败',
+    uploadDone: '传输完成',
+    ciaMultiTitle: '检测到多个 CIA 文件',
+    ciaOneTitle: '检测到 CIA 文件',
+    ciaMultiSub: '共 {n} 个 CIA 文件',
+    ciaMultiDesc: '是否全部安装到 3DS 主机？选择“放到当前目录”将全部复制到当前目录且不安装。',
+    ciaOneDesc: '是否安装到 3DS 主机？选择“放到当前目录”将直接复制到当前目录且不安装。',
+    saveHere: '放到当前目录',
+    installAll: '全部安装',
+    install: '安装',
+    type_folder: '文件夹',
+    type_text: '文本',
+    type_code: '代码/配置',
+    type_image: '图片',
+    type_audio: '音频',
+    type_video: '视频',
+    type_archive: '压缩包',
+    type_program: '程序',
+    type_rom: '游戏 ROM',
+    type_save: '存档',
+    type_cia: 'CIA 安装包',
+    type_ticket: 'Ticket',
+    type_file: '文件'
+  }
+};
+
+function normalizeLang(code){
+  return /^zh\b/i.test(String(code || '')) ? 'zh-CN' : 'en';
+}
+let langPref = store.get('lang', 'auto');
+if(langPref !== 'auto' && langPref !== 'en' && langPref !== 'zh-CN') langPref = 'auto';
+let hostLang = null;
+let activeLang = langPref === 'auto' ? normalizeLang(navigator.language || 'en') : langPref;
+let collator = new Intl.Collator(activeLang, {numeric:true, sensitivity:'base'});
+
+function t(key, vars){
+  let s = (I18N[activeLang] && I18N[activeLang][key]) || I18N.en[key] || key;
+  if(vars) for(const k in vars) s = s.replaceAll('{' + k + '}', String(vars[k]));
+  return s;
+}
+const typeName = k => t('type_' + k) || t('type_file');
+
+function applyLang(code, rerender){
+  activeLang = normalizeLang(code);
+  document.documentElement.lang = activeLang;
+  document.title = t('title');
+  collator = new Intl.Collator(activeLang, {numeric:true, sensitivity:'base'});
+  if(rerender){
+    drawTools(); drawFiles(); drawClip();
+    const cb = $('upcancel'); if(cb) cb.textContent = t('cancel');
+    const hd = $('uphd'); if(hd && !upBusy) hd.textContent = t('upload');
+  }
+}
+function setLangPref(pref){
+  langPref = pref;
+  store.set('lang', pref);
+  const next = pref === 'auto' ? (hostLang || normalizeLang(navigator.language || 'en')) : pref;
+  applyLang(next, true);
+}
+applyLang(activeLang, false);
+
 function fmtSize(n){
   if(n < 1024) return n + ' B';
   const u = ['KB','MB','GB','TB']; let i = -1;
@@ -262,7 +450,6 @@ function fmtSize(n){
 const pct2 = f => (Math.floor(Math.max(0, Math.min(1, f)) * 10000) / 100).toFixed(2);
 const q = o => Object.entries(o).filter(([,v]) => v != null).map(([k,v]) => k + '=' + encodeURIComponent(v)).join('&');
 const sleep = ms => new Promise(r => setTimeout(r, ms));
-const collator = new Intl.Collator('zh-CN', {numeric:true, sensitivity:'base'});
 const fileUrl = path => '/api/file?' + q({path});
 
 async function api(method, path, params, body){
@@ -270,7 +457,7 @@ async function api(method, path, params, body){
   try {
     r = await fetch('/api/' + path + (params ? '?' + (typeof params === 'string' ? params : q(params)) : ''), {method, body});
   } catch(e){
-    throw new Error('无法连接到 3DS 主机');
+    throw new Error(t('errConnect'));
   }
   let j = null;
   try { j = await r.json(); } catch(e){}
@@ -279,7 +466,7 @@ async function api(method, path, params, body){
 }
 async function run(fn){
   try { return await fn(); }
-  catch(e){ toast('失败: ' + e.message, 'err'); }
+  catch(e){ toast(t('errPrefix', {msg: e.message}), 'err'); }
 }
 
 function toast(text, kind){
@@ -330,7 +517,8 @@ function actions(list, closeFn){
   ));
 }
 
-function ask(title, {text, value='', okLabel='确定', danger=false, input=true, select}={}){
+function ask(title, {text, value='', okLabel, danger=false, input=true, select}={}){
+  okLabel = okLabel || t('ok');
   return new Promise(res => {
     const inp = input ? h('input', {type:'text', value, spellcheck:'false'}) : null;
     let s;
@@ -339,7 +527,7 @@ function ask(title, {text, value='', okLabel='确定', danger=false, input=true,
     s = sheet({
       head:h('div', {class:'head'}, h('h3', {text:title})),
       body:h('div', {class:'ask'}, text ? h('p', {text}) : null, inp),
-      foot:[h('button', {type:'button', class:'btn', onclick:() => s.close(), text:'取消'}), okb],
+      foot:[h('button', {type:'button', class:'btn', onclick:() => s.close(), text:t('cancel')}), okb],
       onclose:() => res(null)
     });
     if(inp){
@@ -348,7 +536,7 @@ function ask(title, {text, value='', okLabel='确定', danger=false, input=true,
     } else setTimeout(() => okb.focus(), 40);
   });
 }
-const confirmAsk = (text, danger, okLabel) => ask(okLabel || '确定', {text, input:false, danger, okLabel});
+const confirmAsk = (text, danger, okLabel) => ask(okLabel || t('ok'), {text, input:false, danger, okLabel});
 
 let openMenu = null;
 function menu(x, y, items){
@@ -370,12 +558,12 @@ addEventListener('blur', closeMenu);
 const menuAt = (btn, items) => { const r = btn.getBoundingClientRect(); menu(r.left, r.bottom + 6, items); };
 const tool = (icon, title, fn, cls) => h('button', {type:'button', class:'tool' + (cls ? ' ' + cls : ''), title, 'aria-label':title, onclick:fn}, ic(icon));
 function searchBox(value, oninput){
-  const i = h('input', {type:'search', placeholder:'搜索当前目录', value});
+  const i = h('input', {type:'search', placeholder:t('searchPlaceholder'), value});
   i.oninput = () => oninput(i.value.trim().toLowerCase());
   return h('label', {class:'search'}, ic('search', 16), i);
 }
 
-// ---- 文件管理 ----
+// ---- File Manager ----
 const FV = {sort:store.get('f.sort', 'name'), view:store.get('f.view', 'list'), text:''};
 let cwd = '/', entries = [], sel = new Set(), anchor = null, clip = null, fileRows = new Map();
 
@@ -384,10 +572,6 @@ const EXT = {
   image:'png jpg jpeg bmp gif webp', audio:'mp3 wav flac ogg m4a aac', video:'mp4 avi mkv mov webm',
   archive:'zip 7z rar gz tar bz2 xz', program:'3dsx elf', rom:'nds dsi gba gb gbc nes sfc smc 3ds cci',
   save:'sav srm dsv', cia:'cia', ticket:'tik'
-};
-const TYPE_NAME = {
-  folder:'文件夹', text:'文本', code:'代码/配置', image:'图片', audio:'音频', video:'视频',
-  archive:'压缩包', program:'程序', rom:'游戏 ROM', save:'存档', cia:'CIA 安装包', ticket:'Ticket', file:'文件'
 };
 const TYPE_ICON = {
   text:'file-text', code:'file-code', image:'photo', audio:'music', video:'movie',
@@ -413,67 +597,72 @@ const selected = () => entries.filter(f => sel.has(f.name));
 
 function folderMenu(){
   return [
-    ['refresh', '刷新', () => go(cwd)],
-    ['folder-plus', '新建文件夹', newFolder],
-    ['file', '上传文件', () => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))],
-    ['folder-up', '上传文件夹', pickFolder],
-    clip && ['clipboard', '粘贴', paste, {key:'Ctrl+V'}],
+    ['refresh', t('refresh'), () => go(cwd)],
+    ['folder-plus', t('newFolder'), newFolder],
+    ['file', t('uploadFiles'), () => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))],
+    ['folder-up', t('uploadFolder'), pickFolder],
+    clip && ['clipboard', t('paste'), paste, {key:'Ctrl+V'}],
     '-',
-    ['square-check', '全选', selectAll, {key:'Ctrl+A'}]
+    ['square-check', t('selectAll'), selectAll, {key:'Ctrl+A'}]
   ];
 }
 
 function entryActions(f){
   const path = join(cwd, f.name);
   return [
-    f.dir && ['folder', '打开', () => openEntry(f)],
-    !f.dir && ['download', '下载', () => download(f)],
-    ['scissors', '剪切', () => toClip([path]), {key:'Ctrl+X'}],
-    ['pencil', '重命名', () => renameEntry(f), {key:'F2'}],
-    ['trash', '删除', () => deleteMany([f]), {danger:true, key:'Del'}]
+    f.dir && ['folder', t('open'), () => openEntry(f)],
+    !f.dir && ['download', t('download'), () => download(f)],
+    ['scissors', t('cut'), () => toClip([path]), {key:'Ctrl+X'}],
+    ['pencil', t('rename'), () => renameEntry(f), {key:'F2'}],
+    ['trash', t('del'), () => deleteMany([f]), {danger:true, key:'Del'}]
   ];
 }
 
 function manyMenu(){
   return [
-    ['download', '下载', () => downloadMany(selected().filter(f => !f.dir))],
-    ['scissors', '剪切', () => toClip(), {key:'Ctrl+X'}],
+    ['download', t('download'), () => downloadMany(selected().filter(f => !f.dir))],
+    ['scissors', t('cut'), () => toClip(), {key:'Ctrl+X'}],
     '-',
-    ['trash', '删除', () => deleteMany(selected()), {danger:true, key:'Del'}]
+    ['trash', t('del'), () => deleteMany(selected()), {danger:true, key:'Del'}]
   ];
 }
 
 function drawTools(){
-  const t = $('ftools'); t.textContent = '';
+  const tbar = $('ftools'); tbar.textContent = '';
   if(sel.size){
-    t.append(h('div', {class:'selbar'},
-      h('span', {text:'已选 ' + sel.size + ' 项', style:'margin-right:6px;font-weight:600'}),
-      tool('download', '下载', () => downloadMany(selected().filter(f => !f.dir))),
-      tool('scissors', '剪切', () => toClip()),
-      tool('trash', '删除', () => deleteMany(selected())),
-      tool('x', '取消选择', () => { sel.clear(); drawSel(); })
+    tbar.append(h('div', {class:'selbar'},
+      h('span', {text:t('selectedCount', {n: sel.size}), style:'margin-right:6px;font-weight:600'}),
+      tool('download', t('download'), () => downloadMany(selected().filter(f => !f.dir))),
+      tool('scissors', t('cut'), () => toClip()),
+      tool('trash', t('del'), () => deleteMany(selected())),
+      tool('x', t('clearSel'), () => { sel.clear(); drawSel(); })
     ));
     return;
   }
   const items = [
     searchBox(FV.text, v => { FV.text = v; drawFiles(); }),
-    tool('refresh', '刷新', () => go(cwd)),
-    tool('folder-plus', '新建文件夹', newFolder),
-    tool('square-check', '全选', selectAll),
-    clip && tool('clipboard', '粘贴', paste),
-    tool('arrows-sort', '排序', e => menuAt(e.currentTarget, [['name','名称','list'],['size','大小','database']].map(([v, l, i]) =>
+    tool('refresh', t('refresh'), () => go(cwd)),
+    tool('folder-plus', t('newFolder'), newFolder),
+    tool('square-check', t('selectAll'), selectAll),
+    clip && tool('clipboard', t('paste'), paste),
+    tool('arrows-sort', t('sort'), e => menuAt(e.currentTarget, [['name', t('sortName'), 'list'], ['size', t('sortSize'), 'database']].map(([v, l, i]) =>
       [FV.sort === v ? 'check' : i, l, () => { FV.sort = v; store.set('f.sort', v); drawFiles(); }]
     ))),
-    tool(FV.view === 'grid' ? 'list' : 'layout-grid', '切换视图', () => {
+    tool(FV.view === 'grid' ? 'list' : 'layout-grid', t('switchView'), () => {
       FV.view = FV.view === 'grid' ? 'list' : 'grid';
       store.set('f.view', FV.view);
       $('flist').classList.toggle('grid', FV.view === 'grid');
       drawTools();
     }),
-    h('button', {type:'button', class:'btn', onclick:pickFolder}, ic('folder-up', 16), '传文件夹'),
-    h('button', {type:'button', class:'btn primary', onclick:() => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))}, ic('upload', 16), '上传')
+    tool('language', t('lang'), e => menuAt(e.currentTarget, [
+      ['auto', t('langAuto')],
+      ['en', 'English'],
+      ['zh-CN', '简体中文']
+    ].map(([code, label]) => [langPref === code ? 'check' : 'language', label, () => setLangPref(code)]))),
+    h('button', {type:'button', class:'btn', onclick:pickFolder}, ic('folder-up', 16), t('uploadFolderShort')),
+    h('button', {type:'button', class:'btn primary', onclick:() => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))}, ic('upload', 16), t('upload'))
   ].filter(Boolean);
-  t.append(...items);
+  tbar.append(...items);
 }
 
 function drawCrumbs(){
@@ -499,7 +688,7 @@ async function go(path){
     drawCrumbs(); drawTools(); drawFiles();
     if(changed) $('fscroll').scrollTop = 0;
   } catch(e){
-    toast('读取目录失败: ' + e.message, 'err');
+    toast(t('errReadDir', {msg: e.message}), 'err');
     if(path !== '/' && !entries.length) location.hash = '#files/';
   }
 }
@@ -519,8 +708,8 @@ function drawFiles(){
   if(!files.length){
     list.append(h('div', {class:'empty'},
       ic(FV.text ? 'search' : 'folder', 48),
-      h('div', {text:FV.text ? '没有匹配项' : '当前文件夹为空'}),
-      !FV.text ? h('div', {class:'note', text:'拖拽文件或文件夹到此处上传，或点击右上角“上传”。'}) : null
+      h('div', {text:FV.text ? t('noMatches') : t('emptyFolder')}),
+      !FV.text ? h('div', {class:'note', text:t('emptyHint')}) : null
     ));
   }
   drawSel();
@@ -529,7 +718,7 @@ function drawFiles(){
 function fileRow(f){
   const type = typeOf(f), path = join(cwd, f.name);
   const pic = h('div', {class:'pic'}, ic(iconOf(f), 24), h('div', {class:'chk'}, ic('check', 16)));
-  const sub = f.dir ? '文件夹' : [TYPE_NAME[type] || '文件', fmtSize(f.size)].join(' · ');
+  const sub = f.dir ? typeName('folder') : [typeName(type), fmtSize(f.size)].join(' · ');
   const r = h('div', {class:'row', tabindex:0, draggable:'true', title:f.name},
     pic,
     h('div', {class:'txt'}, h('div', {class:'nm', text:f.name}), h('div', {class:'sub', text:sub})),
@@ -582,12 +771,12 @@ function openEntry(f){
   else fileSheet(f);
 }
 function fileSheet(f){
-  const t = typeOf(f), path = join(cwd, f.name);
+  const tp = typeOf(f), path = join(cwd, f.name);
   let s;
   s = sheet({
-    head:sheetHead(ic(iconOf(f), 32), f.name, TYPE_NAME[t] || '文件'),
+    head:sheetHead(ic(iconOf(f), 32), f.name, typeName(tp)),
     body:[
-      cells([['大小', fmtSize(f.size)], ['类型', TYPE_NAME[t] || '文件'], ['路径', path]]),
+      cells([[t('size'), fmtSize(f.size)], [t('type'), typeName(tp)], [t('path'), path]]),
       actions(entryActions(f), () => s.close())
     ]
   });
@@ -601,22 +790,22 @@ async function downloadMany(files){
   for(const f of files){ download(f); await sleep(350); }
 }
 async function newFolder(){
-  const n = await ask('新建文件夹', {text:'输入新文件夹名称'});
+  const n = await ask(t('newFolder'), {text:t('newFolderPrompt')});
   if(!n) return;
   run(async () => { await api('POST', 'mkdir', {path:cwd + n}); await go(cwd); });
 }
 async function renameEntry(f){
-  const to = await ask('重命名', {text:'输入新名称', value:f.name, select:!f.dir});
+  const to = await ask(t('rename'), {text:t('renamePrompt'), value:f.name, select:!f.dir});
   if(!to || to === f.name) return;
-  run(async () => { await api('POST', 'rename', {path:join(cwd, f.name), to:cwd + to}); toast('已重命名', 'ok'); go(cwd); });
+  run(async () => { await api('POST', 'rename', {path:join(cwd, f.name), to:cwd + to}); toast(t('renamed'), 'ok'); go(cwd); });
 }
 async function deleteMany(files){
   if(!files.length) return;
-  const msg = files.length === 1 ? ('确定删除 "' + files[0].name + '"？此操作无法撤销。') : ('确定删除选中的 ' + files.length + ' 项？此操作无法撤销。');
-  if(!await confirmAsk(msg, true, '删除')) return;
+  const msg = files.length === 1 ? t('delOneConfirm', {name: files[0].name}) : t('delManyConfirm', {n: files.length});
+  if(!await confirmAsk(msg, true, t('del'))) return;
   run(async () => {
     for(const f of files) await api('DELETE', 'file', {path:join(cwd, f.name)});
-    sel.clear(); toast('已删除', 'ok'); go(cwd);
+    sel.clear(); toast(t('deleted'), 'ok'); go(cwd);
   });
 }
 
@@ -631,9 +820,9 @@ function drawClip(){
   if(!clip) return;
   $('dock').append(h('div', {class:'clip', id:'clipbar'},
     ic('scissors', 16),
-    h('span', {text:'待移动 ' + clip.paths.length + ' 项'}),
-    h('button', {type:'button', class:'btn primary', onclick:paste}, '粘贴到此处'),
-    tool('x', '取消', () => { clip = null; drawClip(); fileRows.forEach(r => r.classList.remove('cut')); })
+    h('span', {text:t('pendingMove', {n: clip.paths.length})}),
+    h('button', {type:'button', class:'btn primary', onclick:paste}, t('pasteHere')),
+    tool('x', t('cancel'), () => { clip = null; drawClip(); fileRows.forEach(r => r.classList.remove('cut')); })
   ));
 }
 async function paste(){
@@ -648,13 +837,13 @@ async function movePaths(paths, dir){
   for(const p of paths){
     const name = p.replace(/\/$/, '').split('/').pop();
     try { await api('POST', 'rename', {path:p.replace(/\/$/, ''), to:dir + name}); ok++; }
-    catch(e){ toast('移动失败: ' + e.message, 'err'); }
+    catch(e){ toast(t('errMove', {msg: e.message}), 'err'); }
   }
-  if(ok) toast('已移动 ' + ok + ' 项', 'ok');
+  if(ok) toast(t('movedCount', {n: ok}), 'ok');
   go(cwd);
 }
 
-// ---- 拖拽与上传 ----
+// ---- Drag & Upload ----
 let dragDepth = 0;
 function dropTarget(el, dir){
   el.addEventListener('dragover', e => {
@@ -663,7 +852,7 @@ function dropTarget(el, dir){
     e.preventDefault(); e.stopPropagation();
     e.dataTransfer.dropEffect = types.includes('text/x-ls3ds') ? 'move' : 'copy';
     el.classList.add('drop');
-    if(types.includes('Files')) $('droptext').textContent = '松开上传到 ' + (dir === '/' ? 'SD 根目录' : dir.replace(/\/$/, '').split('/').pop());
+    if(types.includes('Files')) $('droptext').textContent = t('dropUploadTo', {dst: dir === '/' ? t('sdRoot') : dir.replace(/\/$/, '').split('/').pop()});
   });
   el.addEventListener('dragleave', () => el.classList.remove('drop'));
   el.addEventListener('drop', e => { e.preventDefault(); e.stopPropagation(); el.classList.remove('drop'); hideZone(); handleDrop(e, dir); });
@@ -678,7 +867,7 @@ fscroll.onclick = e => { if(!e.target.closest('.row') && sel.size){ sel.clear();
 fscroll.addEventListener('dragenter', e => {
   if(e.dataTransfer.types.includes('Files') && !e.dataTransfer.types.includes('text/x-ls3ds')){
     dragDepth++; $('dropzone').classList.add('on');
-    $('droptext').textContent = '松开上传到 ' + (cwd === '/' ? 'SD 根目录' : cwd.replace(/\/$/, '').split('/').pop());
+    $('droptext').textContent = t('dropUploadTo', {dst: cwd === '/' ? t('sdRoot') : cwd.replace(/\/$/, '').split('/').pop()});
   }
 });
 fscroll.addEventListener('dragleave', () => { if(--dragDepth <= 0) hideZone(); });
@@ -741,9 +930,9 @@ function cancelActiveUpload(){
 }
 function ensureUpPanel(){
   if(upPanel) return;
-  const cbtn = h('button', {type:'button', class:'btn', style:'padding:3px 9px;font-size:12px', onclick:e => { e.stopPropagation(); cancelActiveUpload(); }}, '取消');
+  const cbtn = h('button', {type:'button', id:'upcancel', class:'btn', style:'padding:3px 9px;font-size:12px', onclick:e => { e.stopPropagation(); cancelActiveUpload(); }}, t('cancel'));
   const hd = h('div', {class:'hd', onclick:() => upPanel.classList.toggle('min')},
-    ic('upload', 16), h('span', {id:'uphd', text:'上传'}), cbtn, h('span', {class:'sp'}), ic('chevron-down', 16)
+    ic('upload', 16), h('span', {id:'uphd', text:t('upload')}), cbtn, h('span', {class:'sp'}), ic('chevron-down', 16)
   );
   upPanel = h('div', {class:'ups'}, hd, h('div', {class:'items'}));
   $('dock').prepend(upPanel);
@@ -751,7 +940,7 @@ function ensureUpPanel(){
 function upItem(name, size){
   ensureUpPanel();
   const fill = h('i'), el = h('div', {class:'up'},
-    h('div', {class:'n'}, h('span', {text:name}), h('span', {text:'排队中'})),
+    h('div', {class:'n'}, h('span', {text:name}), h('span', {text:t('queued')})),
     h('div', {class:'prog'}, fill)
   );
   el._fill = fill; el._st = el.firstChild.lastChild; el._size = size;
@@ -761,20 +950,18 @@ function upItem(name, size){
 
 function askCiaPrompt(ciaJobs){
   const multi = ciaJobs.length > 1;
-  const sub = multi ? ('共 ' + ciaJobs.length + ' 个 CIA 文件') : ciaJobs[0].file.name;
-  const desc = multi
-    ? '是否全部安装到 3DS 主机？选择“放到当前目录”将全部复制到当前目录且不安装。'
-    : '是否安装到 3DS 主机？选择“放到当前目录”将直接复制到当前目录且不安装。';
+  const sub = multi ? t('ciaMultiSub', {n: ciaJobs.length}) : ciaJobs[0].file.name;
+  const desc = multi ? t('ciaMultiDesc') : t('ciaOneDesc');
   return new Promise(res => {
     let s;
     const done = v => { s.close(true); res(v); };
     s = sheet({
-      head:sheetHead(ic('package', 32), multi ? '检测到多个 CIA 文件' : '检测到 CIA 文件', sub),
+      head:sheetHead(ic('package', 32), multi ? t('ciaMultiTitle') : t('ciaOneTitle'), sub),
       body:h('p', {class:'note', style:'margin:4px 0 0', text:desc}),
       foot:[
-        h('button', {type:'button', class:'btn', onclick:() => done('cancel')}, '取消'),
-        h('button', {type:'button', class:'btn', onclick:() => done('save')}, '放到当前目录'),
-        h('button', {type:'button', class:'btn primary', onclick:() => done('install')}, ic('package', 16), multi ? '全部安装' : '安装')
+        h('button', {type:'button', class:'btn', onclick:() => done('cancel')}, t('cancel')),
+        h('button', {type:'button', class:'btn', onclick:() => done('save')}, t('saveHere')),
+        h('button', {type:'button', class:'btn primary', onclick:() => done('install')}, ic('package', 16), multi ? t('installAll') : t('install'))
       ],
       onclose:() => res('cancel')
     });
@@ -884,24 +1071,24 @@ async function pumpUploads(){
   while(upq.length){
     const j = upq.shift();
     if(j.cancelled) continue;
-    $('uphd') && ($('uphd').textContent = (j.installAfter ? '安装中 · ' : '上传中 · ') + (upq.length + 1));
+    $('uphd') && ($('uphd').textContent = t(j.installAfter ? 'installingPrefix' : 'uploadingPrefix', {n: upq.length + 1}));
     if(j.mkdir){ try { await api('POST', 'mkdir', {path:j.mkdir}); } catch(e){} continue; }
     const upOk = await uploadOne(j.file, j.path, j.el, j);
     if(upOk){
       any = true;
-      if(j.installAfter) toast('已安装: ' + j.file.name, 'ok');
+      if(j.installAfter) toast(t('installedToast', {name: j.file.name}), 'ok');
     } else if(!j.cancelled){
       failed++;
     }
   }
   upBusy = false;
-  $('uphd') && ($('uphd').textContent = '上传');
-  if(failed){ toast('有 ' + failed + ' 个文件传输失败', 'err'); playTone(false); }
-  else if(any){ toast('传输完成', 'ok'); playTone(true); }
+  $('uphd') && ($('uphd').textContent = t('upload'));
+  if(failed){ toast(t('uploadFailedCount', {n: failed}), 'err'); playTone(false); }
+  else if(any){ toast(t('uploadDone'), 'ok'); playTone(true); }
   go(cwd);
 }
 
-// ---- 快捷键 ----
+// ---- Shortcuts ----
 addEventListener('keydown', e => {
   if(document.querySelector('dialog') || /INPUT|TEXTAREA/.test((document.activeElement || {}).tagName || '')) return;
   const mod = e.ctrlKey || e.metaKey;
@@ -916,6 +1103,16 @@ addEventListener('keydown', e => {
   }
 });
 
+async function syncHostLang(){
+  try {
+    const info = await api('GET', 'info');
+    if(info && info.lang){
+      hostLang = normalizeLang(info.lang);
+      if(langPref === 'auto' && hostLang !== activeLang) applyLang(hostLang, true);
+    }
+  } catch(e){}
+}
+
 function route(){
   const raw = decodeURIComponent(location.hash.slice(1));
   let p = raw.startsWith('files') ? raw.slice(5) : store.get('f.dir', '/');
@@ -924,7 +1121,7 @@ function route(){
   go(p);
 }
 addEventListener('hashchange', route);
-drawCrumbs(); drawTools(); route();
+drawCrumbs(); drawTools(); route(); syncHostLang();
 </script>
 </body>
 </html>

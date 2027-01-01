@@ -1,4 +1,5 @@
 #include "net_ui.h"
+#include "app_i18n.h"
 #include "font12.h"
 #include "settings.h"
 #include <stdio.h>
@@ -38,13 +39,7 @@ void net_ui_draw_top(const char* title, u32 headerCol,
 
     char t[1024];
     int n = snprintf(t, sizeof(t),
-        "%s\n"
-        "%s\n"
-        "文件: %s\n"
-        "进度: %.2f / %.2f MiB (%.1f%%)\n"
-        "速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n"
-        "耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n"
-        "块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
+        TR(STR_NETUI_STATS_FMT),
         line1, line2,
         tele->currentFile[0] ? tele->currentFile : "-",
         tele->processed / 1048576.0, tele->total / 1048576.0,
@@ -61,7 +56,7 @@ void net_ui_draw_top(const char* title, u32 headerCol,
     int ty = font12_draw_text(GFX_TOP, 12, extraLine ? 30 : 32, 376, RGB8(230, 236, 245), t);
     if(g_settings.netPerfDebug) {
         char pl[128];
-        snprintf(pl, sizeof(pl), "打点: 收%.2fs 写%.2fs 等%.2fs 刷%.2fs",
+        snprintf(pl, sizeof(pl), TR(STR_NETUI_PERF_FMT),
             (double)tele->recvTicks / (double)SYSCLOCK_ARM11,
             (double)tele->writeTicks / (double)SYSCLOCK_ARM11,
             (double)tele->waitTicks / (double)SYSCLOCK_ARM11,
@@ -75,7 +70,7 @@ void net_ui_draw_top(const char* title, u32 headerCol,
 
 void net_ui_draw_bottom(net_log_t* log, u32 titleCol, const char* hint) {
     fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
-    font12_draw_text(GFX_BOTTOM, 12, 12, 296, titleCol, "操作日志:");
+    font12_draw_text(GFX_BOTTOM, 12, 12, 296, titleCol, TR(STR_LOG_HEADER));
     char snap[8][88];
     int cnt = 0;
     LightLock_Lock(&log->lock);

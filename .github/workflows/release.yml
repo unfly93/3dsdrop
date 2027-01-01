@@ -18,25 +18,30 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          submodules: recursive
 
       - name: Install tools & libs
         run: |
-          dkp-pacman -Syu --noconfirm 3ds-zlib
-          apt-get update && apt-get install -y curl unzip
-          curl -L -o /tmp/makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip
+          dkp-pacman -Syu --noconfirm --needed 3ds-zlib 3ds-curl 3ds-mbedtls 3ds-jansson
+          apt-get update && apt-get install -y curl unzip python3
+          curl -fsSL -o /tmp/makerom.zip https://github.com/3DSGuy/Project_CTR/releases/download/makerom-v0.18.4/makerom-v0.18.4-ubuntu_x86_64.zip
           unzip -o /tmp/makerom.zip -d /usr/local/bin && chmod +x /usr/local/bin/makerom
           curl -fsSL -o /tmp/bannertool.zip https://github.com/Epicpkmn11/bannertool/releases/download/v1.2.2/bannertool.zip
           unzip -o -j /tmp/bannertool.zip linux-x86_64/bannertool -d /usr/local/bin && chmod +x /usr/local/bin/bannertool
 
+      - name: Validate i18n locales
+        run: make check-i18n
+
       - name: Build
-        run: |
-          make
-          make cia
+        run: make
 
       - name: Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          prerelease: ${{ contains(github.ref_name, '-') }}
+          generate_release_notes: true
           files: |
             output/3dsdrop.3dsx
             output/3dsdrop.cia

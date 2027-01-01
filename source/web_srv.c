@@ -1,4 +1,5 @@
 #include "web_srv.h"
+#include "app_i18n.h"
 #include "cia_install.h"
 #include "font12.h"
 #include "transfer_engine.h"
@@ -303,6 +304,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             json_object_set_new(o, "ok", json_true());
             json_object_set_new(o, "console", json_string("Nintendo 3DS"));
             json_object_set_new(o, "version", json_string("lite-1.0"));
+            json_object_set_new(o, "lang", json_string(ctr_i18n_active_code()));
             json_object_set_new(o, "free", json_integer((json_int_t)freeB));
             json_object_set_new(o, "total", json_integer((json_int_t)totB));
             json_object_set_new(o, "battery", json_integer(bat));
@@ -400,7 +402,8 @@ static void handle_web(web_ctx_t* c, int sock) {
         get_qdec(url, "install", instQ, sizeof(instQ));
         bool wantInstall = (strcmp(instQ, "1") == 0);
         bool isCia = wantInstall && cia_ends_with_ext(baseName);
-        u64 rem = contentLen; int prePos = 0; bool ok = true; char errD[160] = "传输失败";
+        u64 rem = contentLen; int prePos = 0; bool ok = true, peerCanceled = false; char errD[160];
+        snprintf(errD, sizeof(errD), "%s", TR(STR_ST_TRANSFER_FAILED));
         u32 reqBlk = te_get_block_size();
         u32 initCap = 32 * 1024;
         u8* initBuf = NULL; u32 initLen = 0;
@@ -410,9 +413,23 @@ static void handle_web(web_ctx_t* c, int sock) {
             if(!initBuf) { send_r(c, sock, 500, "Error", "text/plain", "OOM", 3); break; }
             while(initLen < initCap && rem > 0 && c->running && !c->cancelTransfer) {
                 if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = initCap - initLen; if(av < tk) tk = av; if(rem < tk) tk = (u32)rem; memcpy(initBuf + initLen, preBody + prePos, tk); prePos += (int)tk; initLen += tk; rem -= tk; }
-                else { u32 w = initCap - initLen; if(rem < w) w = (u32)rem; int r = sock_recv_timeout(sock, initBuf + initLen, (size_t)w, WEB_IDLE_MS, &c->running, &c->cancelTransfer); if(r > 0) { initLen += (u32)r; rem -= (u64)r; } else { ok = false; bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE)); snprintf(errD, sizeof(errD), c->cancelTransfer ? "已取消" : (peer ? "对方已取消" : (errno == ETIMEDOUT ? "接收超时" : "CIA头错误 %d")), errno); break; } }
+                else {
+                    u32 w = initCap - initLen; if(rem < w) w = (u32)rem;
+                    int r = sock_recv_timeout(sock, initBuf + initLen, (size_t)w, WEB_IDLE_MS, &c->running, &c->cancelTransfer);
+                    if(r > 0) { initLen += (u32)r; rem -= (u64)r; }
+                    else {
+                        ok = false;
+                        bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE));
+                        if(peer) peerCanceled = true;
+                        if(c->cancelTransfer) snprintf(errD, sizeof(errD), "%s", TR(STR_ST_CANCELED));
+                        else if(peer) snprintf(errD, sizeof(errD), "%s", TR(STR_ST_PEER_CANCELED));
+                        else if(errno == ETIMEDOUT) snprintf(errD, sizeof(errD), "%s", TR(STR_WEB_ERR_TIMEOUT));
+                        else snprintf(errD, sizeof(errD), TR(STR_WEB_ERR_CIA_HDR_FMT), errno);
+                        break;
+                    }
+                }
             }
-            if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); }
+            if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "%s", TR(STR_ST_CANCELED)); }
         }
             te_session_t sess = {0};
         if(isCia) initRecvTicks = svcGetSystemTick() - _irk0;
@@ -424,16 +441,29 @@ static void handle_web(web_ctx_t* c, int sock) {
         u64 wTot = initLen, tLast = c->startMs; u32 bSince = initLen;
         while(ok && rem > 0 && c->running && !c->cancelTransfer) {
             u8* sb = NULL; u32 si = 0;
-            if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); break; }
-            if(!te_session_acquire_slot(&sess, &sb, &si, &c->running, errD, sizeof(errD))) { ok = false; if(c->cancelTransfer) snprintf(errD, sizeof(errD), "已取消"); break; }
+            if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "%s", TR(STR_ST_CANCELED)); break; }
+            if(!te_session_acquire_slot(&sess, &sb, &si, &c->running, errD, sizeof(errD))) { ok = false; if(c->cancelTransfer) snprintf(errD, sizeof(errD), "%s", TR(STR_ST_CANCELED)); break; }
             u32 tc = (rem < sessBlk) ? (u32)rem : sessBlk, clen = 0;
             u64 _rk0 = svcGetSystemTick();
             while(clen < tc && c->running && !c->cancelTransfer) {
                 if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = tc - clen; if(av < tk) tk = av; memcpy(sb + clen, preBody + prePos, tk); prePos += (int)tk; clen += tk; }
-                else { int r = sock_recv_timeout(sock, sb + clen, (size_t)(tc - clen), WEB_IDLE_MS, &c->running, &c->cancelTransfer); if(r > 0) clen += (u32)r; else { ok = false; bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE)); snprintf(errD, sizeof(errD), c->cancelTransfer ? "已取消" : (peer ? "对方已取消" : (errno == ETIMEDOUT ? "接收超时" : "接收错误 %d")), errno); break; } }
+                else {
+                    int r = sock_recv_timeout(sock, sb + clen, (size_t)(tc - clen), WEB_IDLE_MS, &c->running, &c->cancelTransfer);
+                    if(r > 0) clen += (u32)r;
+                    else {
+                        ok = false;
+                        bool peer = (!c->cancelTransfer && (r == 0 || errno == ECONNRESET || errno == ECONNABORTED || errno == EPIPE));
+                        if(peer) peerCanceled = true;
+                        if(c->cancelTransfer) snprintf(errD, sizeof(errD), "%s", TR(STR_ST_CANCELED));
+                        else if(peer) snprintf(errD, sizeof(errD), "%s", TR(STR_ST_PEER_CANCELED));
+                        else if(errno == ETIMEDOUT) snprintf(errD, sizeof(errD), "%s", TR(STR_WEB_ERR_TIMEOUT));
+                        else snprintf(errD, sizeof(errD), TR(STR_WEB_ERR_RECV_FMT), errno);
+                        break;
+                    }
+                }
             }
             c->tele.recvTicks += (svcGetSystemTick() - _rk0);
-            if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "已取消"); }
+            if(c->cancelTransfer) { ok = false; snprintf(errD, sizeof(errD), "%s", TR(STR_ST_CANCELED)); }
             if(!ok) break;
             if(!te_session_commit_slot(&sess, si, clen, errD, sizeof(errD))) { ok = false; break; }
             rem -= clen; wTot += clen; c->tele.processed = wTot; bSince += clen;
@@ -458,9 +488,9 @@ static void handle_web(web_ctx_t* c, int sock) {
             }
         }
         char lmsg[88];
-        if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), "[降级] %.76s", c->tele.degradeReport); web_log(c, lmsg); }
+        if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_DEGRADE_FMT), c->tele.degradeReport); web_log(c, lmsg); }
         if(g_settings.netPerfDebug) {
-            snprintf(lmsg, sizeof(lmsg), "[打点] %.1fs 收:%.2f 写:%.2f 等:%.2f 刷:%.2f",
+            snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_PERF_FMT),
                 c->elapsedMs / 1000.0,
                 (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
                 (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
@@ -470,13 +500,13 @@ static void handle_web(web_ctx_t* c, int sock) {
         }
         if(ok) {
             send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
-            snprintf(c->idleStatus, sizeof(c->idleStatus), "空闲");
-            snprintf(lmsg, sizeof(lmsg), "[%s] %.60s", isCia ? "安装CIA" : "保存文件", baseName);
+            snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_ST_IDLE));
+            snprintf(lmsg, sizeof(lmsg), "[%s] %.60s", isCia ? TR(STR_TAG_INSTALL_CIA) : TR(STR_TAG_SAVE_FILE), baseName);
             web_log(c, lmsg);
         } else {
             send_r_ex(c, sock, 500, "Error", "text/plain", errD, strlen(errD), false);
-            snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->cancelTransfer ? "已取消传输" : errD);
-            snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", c->cancelTransfer ? "已取消" : (strstr(errD, "对方已取消") ? "对方取消" : "失败"), baseName);
+            snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->cancelTransfer ? TR(STR_ST_TRANSFER_CANCELED) : errD);
+            snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", c->cancelTransfer ? TR(STR_TAG_CANCELED) : (peerCanceled ? TR(STR_TAG_PEER_CANCEL) : TR(STR_TAG_FAILED)), baseName);
             web_log(c, lmsg);
         }
     }
@@ -486,7 +516,7 @@ static void handle_web(web_ctx_t* c, int sock) {
         FS_Archive arch = c->sdmcArch;
         if(arch) {
             u16 u16b[512]; FS_Path fsp; if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) FSUSER_CreateDirectory(arch, fsp, 0);
-                        char lmsg[88]; snprintf(lmsg, sizeof(lmsg), "[新建目录] %.60s", p); web_log(c, lmsg);
+                        char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_MKDIR_FMT), p); web_log(c, lmsg);
         }
         send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
     }
@@ -501,7 +531,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             if(R_SUCCEEDED(make_u16(&f1, u1, 512, p)) && R_SUCCEEDED(make_u16(&f2, u2, 512, t))) {
                 if(R_FAILED(FSUSER_RenameFile(arch, f1, arch, f2))) FSUSER_RenameDirectory(arch, f1, arch, f2);
             }
-                        char lmsg[88]; snprintf(lmsg, sizeof(lmsg), "[改名/移动] %.58s", t); web_log(c, lmsg);
+                        char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_RENAME_FMT), t); web_log(c, lmsg);
         }
         send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
     }
@@ -515,7 +545,7 @@ static void handle_web(web_ctx_t* c, int sock) {
                 if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) {
                     if(R_FAILED(FSUSER_DeleteFile(arch, fsp))) FSUSER_DeleteDirectoryRecursively(arch, fsp);
                 }
-                                char lmsg[88]; snprintf(lmsg, sizeof(lmsg), "[已删除] %.60s", p); web_log(c, lmsg);
+                                char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_DEL_FMT), p); web_log(c, lmsg);
             }
         }
         send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
@@ -549,14 +579,14 @@ void web_srv_run(const char* ipStr) {
     net_log_init(&c->log);
     c->running = true; c->tcpSock = -1;
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
-    snprintf(c->idleStatus, sizeof(c->idleStatus), "等待浏览器访问...");
+    snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_WEB_WAIT));
     FSUSER_OpenArchive(&c->sdmcArch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
     c->tcpSock = socket(AF_INET, SOCK_STREAM, IPPROTO_IP);
     if(c->tcpSock >= 0) {
         te_configure_listen_socket(c->tcpSock);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(WEB_PORT); a.sin_addr.s_addr = INADDR_ANY;
         if(bind(c->tcpSock, (struct sockaddr*)&a, sizeof(a)) == 0) listen(c->tcpSock, 8);
-        else { sock_close_gentle(c->tcpSock); c->tcpSock = -1; snprintf(c->idleStatus, sizeof(c->idleStatus), "端口 8080 绑定失败"); }
+        else { sock_close_gentle(c->tcpSock); c->tcpSock = -1; snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_WEB_BIND_FAIL)); }
     }
     int core = 1; bool n3ds = false;
     if(R_SUCCEEDED(APT_CheckNew3DS(&n3ds)) && n3ds) core = 2;
@@ -575,7 +605,11 @@ void web_srv_run(const char* ipStr) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
         }
-        if(!c->tele.active && (down & KEY_SELECT)) { settings_menu_run(); needDraw = true; botSync = 2; }
+        if(!c->tele.active && (down & KEY_SELECT)) {
+            settings_menu_run();
+            if(c->log.count == 0) snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->tcpSock >= 0 ? TR(STR_WEB_WAIT) : TR(STR_WEB_BIND_FAIL));
+            needDraw = true; botSync = 2;
+        }
         u64 nowMs = osGetTime();
         if(c->log.seq != prevLog) botSync = 2;
         if(botSync > 0) needDraw = true;
@@ -589,13 +623,13 @@ void web_srv_run(const char* ipStr) {
             snprintf(prevSt, sizeof(prevSt), "%s", c->tele.statusText);
             snprintf(prevId, sizeof(prevId), "%s", c->idleStatus);
             char l1[128], l2[256], lReq[96];
-            snprintf(l1, sizeof(l1), "地址: http://%s:%d/", c->ipStr, WEB_PORT);
-            snprintf(l2, sizeof(l2), "状态: %s", c->tele.active ? c->tele.statusText : c->idleStatus);
-            snprintf(lReq, sizeof(lReq), "请求: %.42s", c->lastReq[0] ? c->lastReq : "-");
-            net_ui_draw_top("Web 文件服务器", RGB8(28, 118, 92), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, lReq);
+            snprintf(l1, sizeof(l1), TR(STR_WEB_ADDR_FMT), c->ipStr, WEB_PORT);
+            snprintf(l2, sizeof(l2), TR(STR_WEB_STATE_FMT), c->tele.active ? c->tele.statusText : c->idleStatus);
+            snprintf(lReq, sizeof(lReq), TR(STR_WEB_REQ_FMT), c->lastReq[0] ? c->lastReq : "-");
+            net_ui_draw_top(TR(STR_WEB_TITLE), RGB8(28, 118, 92), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, lReq);
             if(botSync > 0) {
                 botSync--;
-                net_ui_draw_bottom(&c->log, RGB8(130, 230, 190), "[SEL]设置   [B]取消/返回   [START]退出");
+                net_ui_draw_bottom(&c->log, RGB8(130, 230, 190), TR(STR_WEB_HINT));
             }
             gfxFlushBuffers();
             gfxSwapBuffers();

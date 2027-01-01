@@ -1,4 +1,5 @@
 #include "font12.h"
+#include "app_i18n.h"
 #include "sound.h"
 #include "localsend_srv.h"
 #include "bridge_srv.h"
@@ -78,11 +79,11 @@ static void refresh_local_net(char* ipStr, size_t ipSz, char* ssidStr, size_t ss
             rawSsid[32] = '\0';
             snprintf(ssidStr, ssidSz, "%s", rawSsid);
         } else {
-            snprintf(ssidStr, ssidSz, "已连接");
+            ssidStr[0] = '\0';
         }
     } else {
         snprintf(ipStr, ipSz, "0.0.0.0");
-        snprintf(ssidStr, ssidSz, "未连接");
+        ssidStr[0] = '\0';
     }
 }
 
@@ -120,20 +121,20 @@ static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result sr
     fb_fill_rect(GFX_TOP, 12, 36, 376, 54, RGB8(24, 30, 42));
     fb_draw_rect_outline(GFX_TOP, 12, 36, 376, 54, RGB8(45, 55, 75));
     char l1[128], l2[128];
-    snprintf(l1, sizeof(l1), "Wi-Fi: %s", online ? ssidStr : "未连接");
-    snprintf(l2, sizeof(l2), "IP: %s%s", ipStr, R_FAILED(srvRes) ? "   [CIA权限受限]" : "");
+    snprintf(l1, sizeof(l1), TR(STR_TOP_WIFI_FMT), online ? (ssidStr[0] ? ssidStr : TR(STR_NET_CONNECTED)) : TR(STR_NET_DISCONNECTED));
+    snprintf(l2, sizeof(l2), TR(STR_TOP_IP_FMT), ipStr, R_FAILED(srvRes) ? TR(STR_TOP_CIA_LIMITED) : "");
     font12_draw_text(GFX_TOP, 22, 45, 356, online ? RGB8(110, 231, 183) : RGB8(251, 191, 36), l1);
     font12_draw_text(GFX_TOP, 22, 66, 356, RGB8(210, 220, 235), l2);
     fb_fill_rect(GFX_TOP, 12, 100, 376, 56, RGB8(24, 30, 42));
     fb_draw_rect_outline(GFX_TOP, 12, 100, 376, 56, RGB8(45, 55, 75));
-    snprintf(l1, sizeof(l1), "SD 卡: %.1f / %.1f GiB (剩余 %.1f GiB)", usedG, totG, freeG);
+    snprintf(l1, sizeof(l1), TR(STR_TOP_SD_FMT), usedG, totG, freeG);
     font12_draw_text(GFX_TOP, 22, 109, 356, RGB8(225, 232, 242), l1);
     fb_draw_progress(GFX_TOP, 22, 132, 356, 12, ratio, ratio > 0.9f ? RGB8(239, 68, 68) : RGB8(59, 130, 246), RGB8(34, 40, 52), RGB8(70, 82, 105));
     fb_fill_rect(GFX_TOP, 12, 166, 376, 58, RGB8(24, 30, 42));
     fb_draw_rect_outline(GFX_TOP, 12, 166, 376, 58, RGB8(45, 55, 75));
-    snprintf(l1, sizeof(l1), "默认目录: %.42s", defDir);
+    snprintf(l1, sizeof(l1), TR(STR_TOP_DEF_DIR_FMT), defDir);
     font12_draw_text(GFX_TOP, 22, 175, 356, RGB8(147, 197, 253), l1);
-    font12_draw_text(GFX_TOP, 22, 197, 356, RGB8(200, 210, 225), sel == 0 ? "LocalSend :53317  -  局域网直传文件与安装 CIA" : (sel == 1 ? "Web :8080  -  浏览器传包与管理 SD 卡" : (sel == 2 ? "本地安装  -  浏览 SD 卡并安装或管理文件" : "CIA Bridge  -  接收电脑端推送并安装 CIA")));
+    font12_draw_text(GFX_TOP, 22, 197, 356, RGB8(200, 210, 225), sel == 0 ? TR(STR_DESC_LOCALSEND) : (sel == 1 ? TR(STR_DESC_WEB) : (sel == 2 ? TR(STR_DESC_BROWSER) : TR(STR_DESC_BRIDGE))));
 }
 int main(int argc, char* argv[]) {
     (void)argc; (void)argv;
@@ -146,11 +147,12 @@ int main(int argc, char* argv[]) {
     settings_init();
 
     Result srvRes = init_services();
+    app_i18n_init(g_settings.lang);
     osSetSpeedupEnable(true);
     APT_SetAppCpuTimeLimit(30);
     AM_InitializeExternalTitleDatabase(false);
 
-    char ipStr[32] = "0.0.0.0", ssidStr[40] = "未连接";
+    char ipStr[32] = "0.0.0.0", ssidStr[40] = "";
     refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr));
 
     int sel = 0; bool redraw = true, redrawTop = true; u64 lastTick = 0;
@@ -185,21 +187,21 @@ int main(int argc, char* argv[]) {
 
             fb_fill_rect(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(37,99,235) : RGB8(32,39,54));
             fb_draw_rect_outline(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(147,197,253) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 33, 264, RGB8(255,255,255), "1. LocalSend 接收器");
+            font12_draw_text(GFX_BOTTOM, 28, 33, 264, RGB8(255,255,255), TR(STR_MENU_LOCALSEND));
 
             fb_fill_rect(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(16,135,100) : RGB8(32,39,54));
             fb_draw_rect_outline(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(110,231,183) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 77, 264, RGB8(255,255,255), "2. Web 文件服务器");
+            font12_draw_text(GFX_BOTTOM, 28, 77, 264, RGB8(255,255,255), TR(STR_MENU_WEB));
 
             fb_fill_rect(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(124,58,237) : RGB8(32,39,54));
             fb_draw_rect_outline(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(196,181,253) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 121, 264, RGB8(255,255,255), "3. 本地 CIA 安装器");
+            font12_draw_text(GFX_BOTTOM, 28, 121, 264, RGB8(255,255,255), TR(STR_MENU_BROWSER));
 
             fb_fill_rect(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(180,83,9) : RGB8(32,39,54));
             fb_draw_rect_outline(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(253,186,116) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), "4. CIA Bridge 接收器");
+            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), TR(STR_MENU_BRIDGE));
 
-            font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), "[SELECT] 设置   [START] 退出程序");
+            font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), TR(STR_MENU_HINT));
             gfxFlushBuffers();
             gfxSwapBuffers();
         }

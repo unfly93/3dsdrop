@@ -1,4 +1,5 @@
 #include "localsend_srv.h"
+#include "app_i18n.h"
 #include "cia_install.h"
 #include "font12.h"
 #include "sound.h"
@@ -120,8 +121,8 @@ static void handle_client(ls_ctx_t* c, int sock) {
     }
     if(strncmp(path, "/api/localsend/v2/cancel", 24)==0) {
         c->batchPending = 0;
-        snprintf(c->idleStatus, sizeof(c->idleStatus), "对方已取消传输");
-        ls_log(c, "[对方取消] 传输已中止");
+        snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_ST_PEER_CANCELED));
+        ls_log(c, TR(STR_LOG_PEER_CANCEL_STOP));
         send_resp(sock, 200, "OK", "application/json", "{}"); free(rxBuf); close(sock); return;
     }
     if(strncmp(path, "/api/localsend/v2/prepare-upload", 32)==0) {
@@ -163,8 +164,9 @@ static void handle_client(ls_ctx_t* c, int sock) {
 
         c->cancelTransfer = false;
         u64 totalSize = hasCL ? contentLen : target->size;
-        bool isCia = c->ciaInstallMode && cia_ends_with_ext(target->name), ok = true;
-        u8* initBuf = NULL; u32 initLen = 0; char errDetail[160] = "Transfer failed";
+        bool isCia = c->ciaInstallMode && cia_ends_with_ext(target->name), ok = true, peerCanceled = false;
+        u8* initBuf = NULL; u32 initLen = 0; char errDetail[160];
+        snprintf(errDetail, sizeof(errDetail), "%s", TR(STR_ST_TRANSFER_FAILED));
 
         u32 reqBlk = te_get_block_size();
         u32 initCap = 32 * 1024;
@@ -195,22 +197,31 @@ static void handle_client(ls_ctx_t* c, int sock) {
         u64 writtenTotal = initLen, lastTime = c->startMs; u32 bytesSince = initLen;
         while(ok && c->running && !c->cancelTransfer) {
             u8* slotBuf = NULL; u32 slotIdx = 0;
-            if(c->cancelTransfer) { ok = false; snprintf(errDetail, sizeof(errDetail), "已取消"); break; }
-            if(!te_session_acquire_slot(&sess, &slotBuf, &slotIdx, &c->running, errDetail, sizeof(errDetail))) { ok = false; snprintf(errDetail, sizeof(errDetail), c->cancelTransfer ? "已取消" : "队列错误"); break; }
+            if(c->cancelTransfer) { ok = false; snprintf(errDetail, sizeof(errDetail), "%s", TR(STR_ST_CANCELED)); break; }
+            if(!te_session_acquire_slot(&sess, &slotBuf, &slotIdx, &c->running, errDetail, sizeof(errDetail))) { ok = false; snprintf(errDetail, sizeof(errDetail), "%s", c->cancelTransfer ? TR(STR_ST_CANCELED) : TR(STR_ST_QUEUE_ERR)); break; }
             u32 chunkLen = 0; bool hitEof = false;
             while(chunkLen < sessBlk && c->running && !c->cancelTransfer) {
                 u64 _rk0 = svcGetSystemTick();
                 int r = http_stream_read(&br, slotBuf + chunkLen, sessBlk - chunkLen);
                 c->tele.recvTicks += (svcGetSystemTick() - _rk0);
                 if(r > 0) chunkLen += (u32)r; else if(r == 0) { hitEof = true; break; }
-                else { ok = false; bool peerStop = (!c->cancelTransfer && (errno == ECONNRESET || errno == EPIPE || errno == ECONNABORTED)); snprintf(errDetail, sizeof(errDetail), c->cancelTransfer ? "已取消" : (peerStop ? "对方已取消传输" : "读取错误 %d"), errno); break; }
+                else {
+                    ok = false;
+                    bool peerStop = (!c->cancelTransfer && (errno == ECONNRESET || errno == EPIPE || errno == ECONNABORTED));
+                    if(peerStop) peerCanceled = true;
+                    if(c->cancelTransfer) snprintf(errDetail, sizeof(errDetail), "%s", TR(STR_ST_CANCELED));
+                    else if(peerStop) snprintf(errDetail, sizeof(errDetail), "%s", TR(STR_ST_PEER_CANCELED));
+                    else snprintf(errDetail, sizeof(errDetail), TR(STR_ST_READ_ERR_FMT), errno);
+                    break;
+                }
             }
             if(!ok) break;
             if(chunkLen == 0) {
                 if(hitEof) {
                     if(hasCL && contentLen > 0 && writtenTotal < contentLen) {
                         ok = false;
-                        snprintf(errDetail, sizeof(errDetail), "对方已取消传输");
+                        peerCanceled = true;
+                        snprintf(errDetail, sizeof(errDetail), "%s", TR(STR_ST_PEER_CANCELED));
                     }
                     break;
                 }
@@ -243,9 +254,9 @@ static void handle_client(ls_ctx_t* c, int sock) {
         }
         free(rxBuf);
         char lmsg[88];
-        if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), "[降级] %.76s", c->tele.degradeReport); ls_log(c, lmsg); }
+        if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_DEGRADE_FMT), c->tele.degradeReport); ls_log(c, lmsg); }
         if(g_settings.netPerfDebug) {
-            snprintf(lmsg, sizeof(lmsg), "[打点] %.1fs 收:%.2f 写:%.2f 等:%.2f 刷:%.2f",
+            snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_PERF_FMT),
                 c->elapsedMs / 1000.0,
                 (double)c->tele.recvTicks / (double)SYSCLOCK_ARM11,
                 (double)c->tele.writeTicks / (double)SYSCLOCK_ARM11,
@@ -255,16 +266,16 @@ static void handle_client(ls_ctx_t* c, int sock) {
         }
         if(ok) {
             send_resp(sock, 200, "OK", "text/plain", "");
-            snprintf(c->idleStatus, sizeof(c->idleStatus), "空闲");
+            snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_ST_IDLE));
             sound_play_ok();
-            snprintf(lmsg, sizeof(lmsg), "[%s] %.60s", isCia ? "安装CIA" : "保存文件", target->name);
+            snprintf(lmsg, sizeof(lmsg), "[%s] %.60s", isCia ? TR(STR_TAG_INSTALL_CIA) : TR(STR_TAG_SAVE_FILE), target->name);
             ls_log(c, lmsg);
         } else {
-            bool isPeer = (!wasCanceled && strstr(errDetail, "对方已取消") != NULL);
+            bool isPeer = (!wasCanceled && peerCanceled);
             if(!wasCanceled) sound_play_err();
             send_resp(sock, 500, "Internal Server Error", "text/plain", errDetail);
-            snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", wasCanceled ? "已取消传输" : errDetail);
-            snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", wasCanceled ? "已取消" : (isPeer ? "对方取消" : "失败"), target->name);
+            snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", wasCanceled ? TR(STR_ST_TRANSFER_CANCELED) : errDetail);
+            snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", wasCanceled ? TR(STR_TAG_CANCELED) : (isPeer ? TR(STR_TAG_PEER_CANCEL) : TR(STR_TAG_FAILED)), target->name);
             ls_log(c, lmsg);
         }
         close(sock); return;
@@ -300,7 +311,7 @@ void localsend_srv_run(const char* ipStr) {
     net_log_init(&c->log);
     c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1;
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
-    snprintf(c->idleStatus, sizeof(c->idleStatus), "等待 LocalSend 发送...");
+    snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_LS_WAIT));
     dir_picker_load_current(c->saveDir, sizeof(c->saveDir));
 
     c->tcpSock = socket(AF_INET, SOCK_STREAM, 0);
@@ -308,7 +319,7 @@ void localsend_srv_run(const char* ipStr) {
         te_configure_listen_socket(c->tcpSock);
         struct sockaddr_in a = {0}; a.sin_family = AF_INET; a.sin_port = htons(LS_PORT); a.sin_addr.s_addr = INADDR_ANY;
         if(bind(c->tcpSock, (struct sockaddr*)&a, sizeof(a)) == 0) listen(c->tcpSock, 4);
-        else { close(c->tcpSock); c->tcpSock = -1; snprintf(c->idleStatus, sizeof(c->idleStatus), "端口 53317 绑定失败"); }
+        else { close(c->tcpSock); c->tcpSock = -1; snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_LS_BIND_FAIL)); }
     }
     c->udpSock = socket(AF_INET, SOCK_DGRAM, 0);
     if(c->udpSock >= 0) {
@@ -341,9 +352,13 @@ void localsend_srv_run(const char* ipStr) {
             else if(!c->tele.active) break;
         }
         if(!c->tele.active) {
-            if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); ls_log(c, c->ciaInstallMode ? "[模式] CIA自动安装(已保存)" : "[模式] 仅保存文件(已保存)"); needDraw = true; }
+            if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); ls_log(c, c->ciaInstallMode ? TR(STR_LOG_MODE_AUTO) : TR(STR_LOG_MODE_SAVE)); needDraw = true; }
             else if(down & KEY_X) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
-            else if(down & KEY_SELECT) { settings_menu_run(); needDraw = true; botSync = 2; }
+            else if(down & KEY_SELECT) {
+                settings_menu_run();
+                if(c->log.count == 0) snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->tcpSock >= 0 ? TR(STR_LS_WAIT) : TR(STR_LS_BIND_FAIL));
+                needDraw = true; botSync = 2;
+            }
         }
         u64 nowMs = osGetTime();
         if(c->log.seq != prevLog) botSync = 2;
@@ -358,12 +373,12 @@ void localsend_srv_run(const char* ipStr) {
             snprintf(prevSt, sizeof(prevSt), "%s", c->tele.statusText);
             snprintf(prevId, sizeof(prevId), "%s", c->idleStatus);
             char l1[320], l2[256];
-            snprintf(l1, sizeof(l1), "地址: %s:%d   目录: %s", c->ipStr, LS_PORT, c->saveDir);
-            snprintf(l2, sizeof(l2), "状态: %s   [CIA:%s]", c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? "自动安装" : "仅保存");
-            net_ui_draw_top("LocalSend 接收器", RGB8(32, 82, 136), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
+            snprintf(l1, sizeof(l1), TR(STR_LS_ADDR_FMT), c->ipStr, LS_PORT, c->saveDir);
+            snprintf(l2, sizeof(l2), TR(STR_LS_STATE_FMT), c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? TR(STR_CIA_MODE_AUTO) : TR(STR_CIA_MODE_SAVE));
+            net_ui_draw_top(TR(STR_LS_TITLE), RGB8(32, 82, 136), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
             if(botSync > 0) {
                 botSync--;
-                net_ui_draw_bottom(&c->log, RGB8(140, 190, 255), "[X]选目录 [Y]切CIA模式 [SEL]设置 [B]取消/返回");
+                net_ui_draw_bottom(&c->log, RGB8(140, 190, 255), TR(STR_LS_HINT));
             }
             gfxFlushBuffers();
             gfxSwapBuffers();
