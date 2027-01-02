@@ -1,4 +1,4 @@
-; 3DSDrop 2.0 PICA200 2D UI & Bitmap Font Vertex Shader
+; ctr-font12 PICA200 2D UI & 12x12 Bitmap Font Vertex Shader
 ; v0: position (float2: x, y)
 ; v1: texcoord (float2: u, v)
 ; v2: color    (ubyte4: r, g, b, a in 0..255)
