@@ -191,10 +191,25 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
   background:var(--card);padding:14px 22px;border-radius:var(--r);box-shadow:var(--shadow);
   display:flex;align-items:center;gap:10px;font-weight:600;color:var(--accent);
 }
+.subbar{display:flex;align-items:center;justify-content:space-between;gap:10px;padding:7px 18px;border-bottom:var(--bw) solid var(--line);background:var(--bg);flex-wrap:wrap}
+.qbar{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.qbtn{display:inline-flex;align-items:center;gap:5px;padding:4px 10px;border-radius:16px;font-size:12.5px;background:var(--card);border:var(--bw) solid var(--line);color:var(--muted);transition:all var(--fast)}
+.qbtn:hover,.qbtn.on,.qbtn.drop{background:var(--soft);border-color:var(--accent);color:var(--ink)}
+.pill{display:inline-flex;align-items:center;gap:8px;padding:4px 10px;border-radius:16px;background:var(--card);border:var(--bw) solid var(--line);font-size:12px;color:var(--muted)}
+.pill b{color:var(--ink);font-weight:600}
+.pill .sdbar{width:46px;height:6px;background:var(--line);border-radius:3px;overflow:hidden}
+.pill .sdbar i{display:block;height:100%;background:var(--accent)}
+.pill .chg{color:var(--success)}
+.imgprev{margin:4px 0 12px;background:var(--bg);border:var(--bw) solid var(--line);border-radius:var(--rs);padding:8px;display:grid;place-items:center}
+.imgprev img{max-width:100%;max-height:240px;object-fit:contain;border-radius:4px}
+.sform{display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center;margin:4px 0 8px}
+.sform label{font-size:13px;color:var(--ink)}
+.sform select{font:inherit;font-size:13px;color:var(--ink);background:var(--bg);border:var(--bw) solid var(--line);border-radius:var(--rs);padding:5px 8px;min-width:128px}
+.logbox{background:var(--bg);border:var(--bw) solid var(--line);border-radius:var(--rs);padding:10px;font:12.5px/1.55 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;max-height:320px;overflow:auto;white-space:pre-wrap;word-break:break-all;color:var(--ink)}
 
 @media (max-width:760px){
   .search input{width:130px}.search input:focus{width:170px}
-  .scroll{padding:10px}.titlebar{padding:10px}
+  .scroll{padding:10px}.titlebar{padding:10px}.subbar{padding:6px 10px}
   .dock{right:10px;bottom:14px}
 }
 </style>
@@ -205,6 +220,10 @@ dialog::backdrop{background:rgba(0,0,0,.5)}
     <div class="titlebar">
       <div class="crumbs" id="crumbs"></div>
       <div id="ftools" style="display:flex;gap:6px;align-items:center;flex-wrap:wrap"></div>
+    </div>
+    <div class="subbar">
+      <div class="qbar" id="qbar"></div>
+      <div class="pill" id="hostpill" hidden></div>
     </div>
     <div class="bodywrap">
       <div class="scroll" id="fscroll"><div class="list" id="flist"></div></div>
@@ -327,7 +346,38 @@ const I18N = {
     type_save: 'Save Data',
     type_cia: 'CIA Package',
     type_ticket: 'Ticket',
-    type_file: 'File'
+    type_file: 'File',
+    finishingOn3ds: 'Finishing install & Seed on 3DS...',
+    installTo3ds: 'Install to 3DS',
+    installRemoteConfirm: 'Install "{name}" directly on 3DS?',
+    remoteInstallStarted: 'Started installing on 3DS: {name}',
+    remoteInstallDone: 'Remote install completed',
+    remoteInstallFail: 'Remote install failed: {msg}',
+    remoteInstalling: '3DS Installing',
+    settings: 'Settings',
+    logs: 'Logs',
+    save: 'Save',
+    close: 'Close',
+    settingsSaved: 'Settings saved to 3DS',
+    noLogs: 'No activity logs yet.',
+    sysDelTitle: 'Critical System Path',
+    sysDelWarn: '"{name}" is a critical 3DS system item! Type "{name}" below to confirm deletion:',
+    sysDelMismatch: 'Name did not match; deletion canceled.',
+    setLang: '3DS Language',
+    setOnlineSeed: 'Online Seed Fetch',
+    setLocalBlk: 'Local Block Size',
+    setLocalDbl: 'Local Double Buffer',
+    setLocalPf: 'Local Prefetch (N3DS)',
+    setLocalRef: 'Local UI Refresh',
+    setLocalDbg: 'Local Tick Debug',
+    setNetBlk: 'Net Block Size',
+    setNetSlots: 'Transfer Engine Slots',
+    setNetBatch: 'Batch Write Cap',
+    setNetZlib: 'Bridge zlib Compression',
+    setNetDbg: 'Network Tick Debug',
+    off: 'Off',
+    on: 'On',
+    sdShort: 'SD'
   },
   'zh-CN': {
     title: '3DSDrop 文件管理',
@@ -402,7 +452,38 @@ const I18N = {
     type_save: '存档',
     type_cia: 'CIA 安装包',
     type_ticket: 'Ticket',
-    type_file: '文件'
+    type_file: '文件',
+    finishingOn3ds: '正在 3DS 上完成安装与 Seed 导入...',
+    installTo3ds: '安装到 3DS',
+    installRemoteConfirm: '确定在 3DS 上直接安装 "{name}"？',
+    remoteInstallStarted: '已开始在 3DS 上安装: {name}',
+    remoteInstallDone: '远程安装已完成',
+    remoteInstallFail: '远程安装失败: {msg}',
+    remoteInstalling: '3DS 正在安装',
+    settings: '设置',
+    logs: '日志',
+    save: '保存',
+    close: '关闭',
+    settingsSaved: '设置已保存到 3DS',
+    noLogs: '暂无操作日志。',
+    sysDelTitle: '关键系统路径警示',
+    sysDelWarn: '"{name}" 是关键 3DS 系统文件/目录！请在下方输入 "{name}" 以确认删除：',
+    sysDelMismatch: '输入名称不匹配，已取消删除。',
+    setLang: '3DS 界面语言',
+    setOnlineSeed: '在线拉取 Seed',
+    setLocalBlk: '本地单块缓冲',
+    setLocalDbl: '本地双缓冲',
+    setLocalPf: '本地预读线程 (N3DS)',
+    setLocalRef: '本地安装刷新',
+    setLocalDbg: '本地滴答打点',
+    setNetBlk: '网络流转单块',
+    setNetSlots: '传输引擎槽位数',
+    setNetBatch: '合批写入上限',
+    setNetZlib: 'Bridge zlib 压缩',
+    setNetDbg: '网络滴答打点',
+    off: '关',
+    on: '开',
+    sdShort: 'SD'
   },
   'zh-TW': {
     title: '3DSDrop 檔案管理',
@@ -477,7 +558,38 @@ const I18N = {
     type_save: '存檔',
     type_cia: 'CIA 安裝包',
     type_ticket: 'Ticket',
-    type_file: '檔案'
+    type_file: '檔案',
+    finishingOn3ds: '正在 3DS 上完成安裝與 Seed 匯入...',
+    installTo3ds: '安裝到 3DS',
+    installRemoteConfirm: '確定在 3DS 上直接安裝 "{name}"？',
+    remoteInstallStarted: '已開始在 3DS 上安裝: {name}',
+    remoteInstallDone: '遠端安裝已完成',
+    remoteInstallFail: '遠端安裝失敗: {msg}',
+    remoteInstalling: '3DS 正在安裝',
+    settings: '設定',
+    logs: '記錄',
+    save: '儲存',
+    close: '關閉',
+    settingsSaved: '設定已儲存到 3DS',
+    noLogs: '尚無操作記錄。',
+    sysDelTitle: '關鍵系統路徑警示',
+    sysDelWarn: '"{name}" 是關鍵 3DS 系統檔案/目錄！請在下方輸入 "{name}" 以確認刪除：',
+    sysDelMismatch: '輸入名稱不相符，已取消刪除。',
+    setLang: '3DS 介面語言',
+    setOnlineSeed: '線上取得 Seed',
+    setLocalBlk: '本機單塊緩衝',
+    setLocalDbl: '本機雙緩衝',
+    setLocalPf: '本機預讀執行緒 (N3DS)',
+    setLocalRef: '本機安裝更新',
+    setLocalDbg: '本機滴答除錯',
+    setNetBlk: '網路流轉單塊',
+    setNetSlots: '傳輸引擎槽位數',
+    setNetBatch: '合批寫入上限',
+    setNetZlib: 'Bridge zlib 壓縮',
+    setNetDbg: '網路滴答除錯',
+    off: '關',
+    on: '開',
+    sdShort: 'SD'
   },
   ja: {
     title: '3DSDrop ファイル管理',
@@ -552,7 +664,38 @@ const I18N = {
     type_save: 'セーブデータ',
     type_cia: 'CIA パッケージ',
     type_ticket: 'Ticket',
-    type_file: 'ファイル'
+    type_file: 'ファイル',
+    finishingOn3ds: '3DS で導入・Seed 処理中...',
+    installTo3ds: '3DS にインストール',
+    installRemoteConfirm: '"{name}" を 3DS に直接インストールしますか？',
+    remoteInstallStarted: '3DS でのインストールを開始: {name}',
+    remoteInstallDone: 'リモートインストール完了',
+    remoteInstallFail: 'リモート導入失敗: {msg}',
+    remoteInstalling: '3DS 導入中',
+    settings: '設定',
+    logs: 'ログ',
+    save: '保存',
+    close: '閉じる',
+    settingsSaved: '設定を 3DS に保存しました',
+    noLogs: '動作ログはまだありません。',
+    sysDelTitle: '重要なシステムパス',
+    sysDelWarn: '"{name}" は重要なシステム項目です！削除を確認するには下に "{name}" と入力してください：',
+    sysDelMismatch: '名前が一致しないため削除を中止しました。',
+    setLang: '3DS 表示言語',
+    setOnlineSeed: 'オンライン Seed 取得',
+    setLocalBlk: 'ローカルブロック',
+    setLocalDbl: 'ローカル二重緩衝',
+    setLocalPf: 'ローカル先読み (N3DS)',
+    setLocalRef: 'ローカル画面更新',
+    setLocalDbg: 'ローカル計測デバッグ',
+    setNetBlk: '転送ブロックサイズ',
+    setNetSlots: 'エンジン枠数',
+    setNetBatch: '一括書込上限',
+    setNetZlib: 'Bridge zlib 圧縮',
+    setNetDbg: '通信計測デバッグ',
+    off: 'オフ',
+    on: 'オン',
+    sdShort: 'SD'
   }
 };
 
@@ -582,7 +725,7 @@ function applyLang(code, rerender){
   document.title = t('title');
   collator = new Intl.Collator(activeLang, {numeric:true, sensitivity:'base'});
   if(rerender){
-    drawTools(); drawFiles(); drawClip();
+    drawTools(); drawQuickBar(); drawFiles(); drawClip(); drawHostPill();
     const cb = $('upcancel'); if(cb) cb.textContent = t('cancel');
     const hd = $('uphd'); if(hd && !upBusy) hd.textContent = t('upload');
   }
@@ -763,8 +906,10 @@ function folderMenu(){
 
 function entryActions(f){
   const path = join(cwd, f.name);
+  const isCia = !f.dir && /\.cia$/i.test(f.name);
   return [
     f.dir && ['folder', t('open'), () => openEntry(f)],
+    isCia && ['package', t('installTo3ds'), () => installRemote(f)],
     !f.dir && ['download', t('download'), () => download(f)],
     ['scissors', t('cut'), () => toClip([path]), {key:'Ctrl+X'}],
     ['pencil', t('rename'), () => renameEntry(f), {key:'F2'}],
@@ -815,10 +960,73 @@ function drawTools(){
       ['zh-TW', '繁體中文'],
       ['ja', '日本語']
     ].map(([code, label]) => [langPref === code ? 'check' : 'language', label, () => setLangPref(code)]))),
+    tool('list-details', t('logs'), openLogsSheet),
+    tool('settings', t('settings'), openSettingsSheet),
     h('button', {type:'button', class:'btn', onclick:pickFolder}, ic('folder-up', 16), t('uploadFolderShort')),
     h('button', {type:'button', class:'btn primary', onclick:() => pick(null, true, files => enqueue([...files].map(f => ({file:f, path:cwd + f.name}))))}, ic('upload', 16), t('upload'))
   ].filter(Boolean);
   tbar.append(...items);
+}
+
+const BOOKMARKS = [
+  ['/', 'SD', 'device-sd-card'],
+  ['/cias/', 'cias', 'package'],
+  ['/3ds/', '3ds', 'apps'],
+  ['/luma/titles/', 'luma/titles', 'bolt'],
+  ['/DCIM/', 'DCIM', 'photo']
+];
+function drawQuickBar(){
+  const qb = $('qbar'); if(!qb) return;
+  qb.textContent = '';
+  for(const [to, label, icon] of BOOKMARKS){
+    const b = h('button', {type:'button', class:'qbtn' + (cwd.toLowerCase() === to.toLowerCase() ? ' on' : ''), onclick:() => { location.hash = '#files' + to; }}, ic(icon, 16), label);
+    dropTarget(b, to);
+    qb.append(b);
+  }
+}
+
+let lastHostInfo = null, wasRemoteInstalling = false, remPanel = null;
+function drawHostPill(){
+  const el = $('hostpill'); if(!el) return;
+  const info = lastHostInfo;
+  if(!info){ el.hidden = true; return; }
+  el.hidden = false; el.textContent = '';
+  const bat = Number(info.battery || 0);
+  const batIc = info.charging ? 'battery-charging' : (bat > 75 ? 'battery-4' : bat > 50 ? 'battery-3' : bat > 25 ? 'battery-2' : 'battery-1');
+  const tot = Number(info.total || 0), fre = Number(info.free || 0), usd = Math.max(0, tot - fre);
+  const ratio = tot > 0 ? Math.min(100, Math.round(usd * 100 / tot)) : 0;
+  el.append(
+    ic(batIc, 16),
+    h('span', {class:info.charging ? 'chg' : '', text:bat + '%' + (info.charging ? ' ⚡' : '')}),
+    h('span', {text:'·'}),
+    ic('device-sd-card', 16),
+    h('span', {text:fmtSize(usd) + ' / ' + fmtSize(tot)}),
+    h('span', {class:'sdbar'}, h('i', {style:'width:' + ratio + '%'})),
+    info.version ? h('b', {text:'v' + info.version}) : null
+  );
+}
+function updateRemoteInstallDock(info){
+  if(info && info.installing){
+    wasRemoteInstalling = true;
+    if(!remPanel){
+      const fill = h('i'), st = h('span', {text:'0%'}), nm = h('span', {text:info.file || 'CIA'});
+      const hd = h('div', {class:'hd'}, ic('package', 16), h('span', {id:'remhd', text:t('remoteInstalling')}), h('span', {class:'sp'}));
+      const row = h('div', {class:'up'}, h('div', {class:'n'}, nm, st), h('div', {class:'prog'}, fill));
+      remPanel = h('div', {class:'ups', id:'rempanel'}, hd, h('div', {class:'items'}, row));
+      remPanel._fill = fill; remPanel._st = st; remPanel._nm = nm;
+      $('dock').prepend(remPanel);
+    }
+    const tot = Number(info.total || 0), proc = Number(info.processed || 0);
+    const f = tot > 0 ? Math.min(1, proc / tot) : 0;
+    remPanel._nm.textContent = info.file || 'CIA';
+    remPanel._fill.style.width = (f * 100) + '%';
+    remPanel._st.textContent = (f >= 0.999 ? t('finishingOn3ds') : (pct2(f) + '% · ' + fmtSize(Number(info.speed || 0)) + '/s'));
+  } else if(wasRemoteInstalling){
+    wasRemoteInstalling = false;
+    if(remPanel){ remPanel.remove(); remPanel = null; }
+    if(info && info.lastInstallOk){ toast(t('remoteInstallDone'), 'ok'); playTone(true); }
+    else if(info && info.lastInstallErr){ toast(t('remoteInstallFail', {msg: info.lastInstallErr}), 'err'); playTone(false); }
+  }
 }
 
 function drawCrumbs(){
@@ -841,7 +1049,7 @@ async function go(path){
     store.set('f.dir', path);
     entries = j.files || [];
     if(changed){ sel.clear(); FV.text = ''; }
-    drawCrumbs(); drawTools(); drawFiles();
+    drawCrumbs(); drawQuickBar(); drawTools(); drawFiles();
     if(changed) $('fscroll').scrollTop = 0;
   } catch(e){
     toast(t('errReadDir', {msg: e.message}), 'err');
@@ -928,14 +1136,117 @@ function openEntry(f){
 }
 function fileSheet(f){
   const tp = typeOf(f), path = join(cwd, f.name);
+  const preview = (tp === 'image' && f.size <= 8 * 1024 * 1024)
+    ? h('div', {class:'imgprev'}, h('img', {src:fileUrl(path), alt:f.name, loading:'lazy'}))
+    : null;
   let s;
   s = sheet({
     head:sheetHead(ic(iconOf(f), 32), f.name, typeName(tp)),
     body:[
+      preview,
       cells([[t('size'), fmtSize(f.size)], [t('type'), typeName(tp)], [t('path'), path]]),
       actions(entryActions(f), () => s.close())
     ]
   });
+}
+
+async function installRemote(f){
+  const path = join(cwd, f.name);
+  if(!await confirmAsk(t('installRemoteConfirm', {name: f.name}), false, t('install'))) return;
+  run(async () => {
+    await api('POST', 'install', {path});
+    toast(t('remoteInstallStarted', {name: f.name}), 'ok');
+    pollHostInfo();
+  });
+}
+
+async function openLogsSheet(){
+  const box = h('div', {class:'logbox', text:'...'});
+  let alive = true, timer = null;
+  const load = async () => {
+    if(!alive) return;
+    try {
+      const j = await api('GET', 'logs');
+      box.textContent = (j && j.lines && j.lines.length) ? j.lines.join('\n') : t('noLogs');
+      box.scrollTop = box.scrollHeight;
+    } catch(e){ box.textContent = t('errPrefix', {msg: e.message}); }
+  };
+  let s;
+  s = sheet({
+    head:sheetHead(ic('list-details', 32), t('logs'), '3DSDrop'),
+    body:[box],
+    foot:[
+      h('button', {type:'button', class:'btn', onclick:load}, ic('refresh', 16), t('refresh')),
+      h('button', {type:'button', class:'btn primary', onclick:() => s.close()}, t('close'))
+    ],
+    onclose:() => { alive = false; if(timer) clearInterval(timer); }
+  });
+  await load();
+  timer = setInterval(load, 2000);
+}
+
+async function openSettingsSheet(){
+  let cur;
+  try { cur = await api('GET', 'settings'); }
+  catch(e){ toast(t('errPrefix', {msg: e.message}), 'err'); return; }
+  const controls = {};
+  const addSel = (key, label, opts, isStr) => {
+    const selEl = h('select', {}, opts.map(([v, txt]) => {
+      const o = h('option', {value:String(v), text:txt});
+      if(String(cur[key]) === String(v)) o.selected = true;
+      return o;
+    }));
+    controls[key] = {el: selEl, isStr: !!isStr};
+    return [h('label', {text:label}), selEl];
+  };
+  const yesNo = [[0, t('off')], [1, t('on')]];
+  const blks = [[0,'128K'],[1,'256K'],[2,'512K'],[3,'1M'],[4,'2M']];
+  const form = h('div', {class:'sform'},
+    ...addSel('lang', t('setLang'), [['auto', t('langAuto')], ['en','English'], ['zh-CN','简体中文'], ['zh-TW','繁體中文'], ['ja','日本語']], true),
+    ...addSel('onlineSeedFetch', t('setOnlineSeed'), yesNo),
+    ...addSel('localBlkIdx', t('setLocalBlk'), blks),
+    ...addSel('localDblBuf', t('setLocalDbl'), yesNo),
+    ...addSel('localPrefetch', t('setLocalPf'), yesNo),
+    ...addSel('localRefreshIdx', t('setLocalRef'), [[0,'1s'],[1,t('off')]]),
+    ...addSel('localPerfDebug', t('setLocalDbg'), yesNo),
+    ...addSel('netBlkIdx', t('setNetBlk'), blks),
+    ...addSel('netSlotsIdx', t('setNetSlots'), [[0,'0'],[1,'2'],[2,'4'],[3,'8'],[4,'16'],[5,'24'],[6,'32']]),
+    ...addSel('netBatchIdx', t('setNetBatch'), [[0,t('off')],[1,'512K'],[2,'1M'],[3,'2M'],[4,'4M']]),
+    ...addSel('netBridgeZlib', t('setNetZlib'), yesNo),
+    ...addSel('netPerfDebug', t('setNetDbg'), yesNo)
+  );
+  let s;
+  const saveCfg = async () => {
+    const payload = {};
+    for(const k in controls){
+      const c = controls[k];
+      payload[k] = c.isStr ? c.el.value : Number(c.el.value);
+    }
+    try {
+      const r = await fetch('/api/settings', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(payload)});
+      const j = await r.json().catch(() => null);
+      if(!r.ok || (j && j.ok === false)) throw new Error((j && j.error) || ('HTTP ' + r.status));
+      toast(t('settingsSaved'), 'ok');
+      s.close(true);
+      if(j && j.lang){
+        hostLang = normalizeLang(j.lang);
+        if(langPref === 'auto' && hostLang !== activeLang) applyLang(hostLang, true);
+      }
+    } catch(e){ toast(t('errPrefix', {msg: e.message}), 'err'); }
+  };
+  s = sheet({
+    head:sheetHead(ic('settings', 32), t('settings'), '3DSDrop'),
+    body:[form],
+    foot:[
+      h('button', {type:'button', class:'btn', onclick:() => s.close()}, t('cancel')),
+      h('button', {type:'button', class:'btn primary', onclick:saveCfg}, t('save'))
+    ]
+  });
+}
+
+function isCriticalSystemPath(p){
+  const norm = p.replace(/\/+$/, '').toLowerCase();
+  return norm === '/boot.firm' || norm === '/boot.3dsx' || norm === '/nintendo 3ds' || norm === '/luma' || norm === '/gm9';
 }
 
 function download(f){
@@ -957,8 +1268,15 @@ async function renameEntry(f){
 }
 async function deleteMany(files){
   if(!files.length) return;
-  const msg = files.length === 1 ? t('delOneConfirm', {name: files[0].name}) : t('delManyConfirm', {n: files.length});
-  if(!await confirmAsk(msg, true, t('del'))) return;
+  const crit = files.find(f => isCriticalSystemPath(join(cwd, f.name)));
+  if(crit){
+    const typed = await ask(t('sysDelTitle'), {text:t('sysDelWarn', {name: crit.name}), okLabel:t('del'), danger:true});
+    if(typed == null) return;
+    if(typed !== crit.name){ toast(t('sysDelMismatch'), 'err'); return; }
+  } else {
+    const msg = files.length === 1 ? t('delOneConfirm', {name: files[0].name}) : t('delManyConfirm', {n: files.length});
+    if(!await confirmAsk(msg, true, t('del'))) return;
+  }
   run(async () => {
     for(const f of files) await api('DELETE', 'file', {path:join(cwd, f.name)});
     sel.clear(); toast(t('deleted'), 'ok'); go(cwd);
@@ -1162,7 +1480,10 @@ function put(path, file, onprogress, job){
     const instFlag = (job && job.installAfter) ? '1' : '0';
     x.open('PUT', '/api/file?' + q({path, install:instFlag}));
     x.upload.onprogress = e => {
-      if((!job || !job.cancelled) && e.lengthComputable) onprogress(e.loaded / e.total, e.loaded);
+      if((!job || !job.cancelled) && e.lengthComputable) onprogress(e.loaded / e.total, e.loaded, false);
+    };
+    x.upload.onload = () => {
+      if(!job || !job.cancelled) onprogress(1, file.size, true);
     };
     x.onloadend = () => {
       if(curPutXhr === x) curPutXhr = null;
@@ -1179,10 +1500,14 @@ async function uploadOne(file, path, el, job){
   const t0 = performance.now();
   if(job.cancelled) return false;
   curUpJob = job;
-  const res = await put(path, file, (f, n) => {
+  const res = await put(path, file, (f, n, sentDone) => {
     el._fill.style.width = (100 * f) + '%';
-    const spd = n / Math.max(.001, (performance.now() - t0) / 1000);
-    el._st.textContent = pct2(f) + '% · ' + fmtSize(spd) + '/s';
+    if(sentDone && job.installAfter){
+      el._st.textContent = t('finishingOn3ds');
+    } else {
+      const spd = n / Math.max(.001, (performance.now() - t0) / 1000);
+      el._st.textContent = pct2(f) + '% · ' + fmtSize(spd) + '/s';
+    }
   }, job);
   curUpJob = null;
   if(job.cancelled) return false;
@@ -1259,14 +1584,22 @@ addEventListener('keydown', e => {
   }
 });
 
-async function syncHostLang(){
+let pollTimer = null;
+async function pollHostInfo(){
   try {
     const info = await api('GET', 'info');
-    if(info && info.lang){
-      hostLang = normalizeLang(info.lang);
-      if(langPref === 'auto' && hostLang !== activeLang) applyLang(hostLang, true);
+    if(info){
+      lastHostInfo = info;
+      drawHostPill();
+      updateRemoteInstallDock(info);
+      if(info.lang){
+        hostLang = normalizeLang(info.lang);
+        if(langPref === 'auto' && hostLang !== activeLang) applyLang(hostLang, true);
+      }
     }
   } catch(e){}
+  if(pollTimer) clearTimeout(pollTimer);
+  pollTimer = setTimeout(pollHostInfo, (lastHostInfo && lastHostInfo.installing) ? 1000 : 4000);
 }
 
 function route(){
@@ -1277,7 +1610,7 @@ function route(){
   go(p);
 }
 addEventListener('hashchange', route);
-drawCrumbs(); drawTools(); route(); syncHostLang();
+drawCrumbs(); drawQuickBar(); drawTools(); route(); pollHostInfo();
 </script>
 </body>
 </html>

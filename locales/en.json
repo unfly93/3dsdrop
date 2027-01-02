@@ -99,7 +99,7 @@
   "SET_STATUS_SAVED": "Saved! Continue editing or press [B/SEL]",
   "SET_STATUS_ERR": "Failed to save config. Check SD card",
   "SET_SYS_FMT": "Model: %s  CPU: 30%%\nHeap: Used %.1f / Free %.1f MiB",
-  "SET_HINT": "[Up/Dn] Item  [Lt/Rt] Val  [L/R] Tab\n[Y] Reset Defaults   [A] Save (Stay)\n[B / SELECT] Back",
+  "SET_HINT": "[Up/Dn] Item  [Lt/Rt] Val  [L/R] Tab\n[X] Update  [Y] Reset  [A] Save  [B] Back",
 
   "NETUI_STATS_FMT": "%s\n%s\nFile: %s\nProg: %.2f / %.2f MiB (%.1f%%)\nSpd: %.2f MiB/s  Peak: %.2f  Avg: %.2f\nTime: %.1fs  ETA: %s  Q:%lu/%lu  W:%lu\nBlk:%luK Buf:%luK  RAM:U%.1f/F%.1fM",
   "NETUI_PERF_FMT": "Tick: Rx%.2fs Wr%.2fs Wt%.2fs Dr%.2fs",
@@ -264,5 +264,35 @@
   "ERR_FIRST_READ_PREFIX": "First read err",
   "ERR_OPEN_PREFIX": "Open err",
   "ERR_CLOSE_PREFIX": "Close err",
-  "ERR_RENAME_PREFIX": "Finalize err"
+  "ERR_RENAME_PREFIX": "Finalize err",
+
+  "LS_LOG_TEXT_FMT": "[Text] %.72s",
+  "LS_PULLING_URL": "Pulling CIA from URL...",
+  "LS_TAG_URL_CIA": "URL CIA",
+  "LS_URL_TITLE": "CIA URL Detected - Install?",
+  "LS_URL_HINT": "[A] Download & Install   [B] Dismiss",
+
+  "WEB_ST_REMOTE_INST": "Remote installing CIA...",
+  "WEB_LOG_REMOTE_INST_FMT": "[Remote CIA] %.56s",
+  "WEB_LOG_SETTINGS_SAVED": "[Settings] Updated via Web",
+
+  "UPD_TITLE": "3DSDrop Self-Update",
+  "UPD_ENV_FMT": "Current: v%s (%s)",
+  "UPD_DL_FMT": "File: %s\nProgress: %.2f / %.2f MiB (%.2f MiB/s)",
+  "UPD_CHECKING": "Checking GitHub Releases...",
+  "UPD_DOWNLOADING": "Downloading update...",
+  "UPD_ERR_OFFLINE": "Wi-Fi is offline",
+  "UPD_ERR_NET": "Network request failed",
+  "UPD_ERR_PARSE": "Failed to parse release JSON",
+  "UPD_ERR_NO_ASSET": "Matching release asset not found",
+  "UPD_UPTODATE": "Already up to date",
+  "UPD_UPTODATE_FMT": "Current: v%s\nLatest: %s",
+  "UPD_AVAIL_TITLE": "Update available!",
+  "UPD_AVAIL_FMT": "Current: v%s -> Latest: %s\nAsset: %s (%.2f MiB)",
+  "UPD_FAILED": "Update failed",
+  "UPD_DONE": "Update complete!",
+  "UPD_HINT_CLOSE": "[A / B] Back",
+  "UPD_HINT_CANCEL": "[Hold B] Cancel download",
+  "UPD_HINT_CONFIRM": "[A] Download & Update   [B] Cancel",
+  "UPD_HINT_DONE": "Restart 3DSDrop to run the new version.\n[A / B] Back"
 }

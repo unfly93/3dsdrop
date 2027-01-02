@@ -99,7 +99,7 @@
   "SET_STATUS_SAVED": "已儲存並生效！可繼續調整或按 [B/SEL] 返回",
   "SET_STATUS_ERR": "儲存設定檔失敗，請檢查 SD 卡",
   "SET_SYS_FMT": "機型: %s   CPU限制: 30%%\n應用記憶體: 已用 %.1f / 剩餘 %.1f MiB",
-  "SET_HINT": "[上/下] 選項   [左/右] 調檔   [L/R] 切分頁\n[Y] 恢復推薦預設   [A] 儲存(不退出)\n[B / SELECT] 返回上一畫面",
+  "SET_HINT": "[上/下] 選項   [左/右] 調檔   [L/R] 切分頁\n[X] 檢查更新   [Y] 預設   [A] 儲存(不退出)\n[B / SELECT] 返回上一畫面",
 
   "NETUI_STATS_FMT": "%s\n%s\n檔案: %s\n進度: %.2f / %.2f MiB (%.1f%%)\n速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n耗時: %.1fs  剩餘: %s  佇列:%lu/%lu 滿:%lu\n塊:%luK 緩衝:%luK  記憶體:用%.1f/剩%.1fM",
   "NETUI_PERF_FMT": "打點: 收%.2fs 寫%.2fs 等%.2fs 繪%.2fs",
@@ -264,5 +264,35 @@
   "ERR_FIRST_READ_PREFIX": "首塊讀取失敗",
   "ERR_OPEN_PREFIX": "開啟失敗",
   "ERR_CLOSE_PREFIX": "關閉失敗",
-  "ERR_RENAME_PREFIX": "落盤更名失敗"
+  "ERR_RENAME_PREFIX": "落盤更名失敗",
+
+  "LS_LOG_TEXT_FMT": "[文字] %.72s",
+  "LS_PULLING_URL": "正在從連結下載安裝 CIA...",
+  "LS_TAG_URL_CIA": "連結裝CIA",
+  "LS_URL_TITLE": "偵測到 CIA 直連 - 是否安裝?",
+  "LS_URL_HINT": "[A] 立即下載安裝    [B] 忽略",
+
+  "WEB_ST_REMOTE_INST": "正在遠端安裝本機 CIA...",
+  "WEB_LOG_REMOTE_INST_FMT": "[遠端安裝] %.56s",
+  "WEB_LOG_SETTINGS_SAVED": "[設定] 已透過 Web 更新並儲存",
+
+  "UPD_TITLE": "檢查更新 (GitHub Releases)",
+  "UPD_ENV_FMT": "目前版本: v%s (%s)",
+  "UPD_DL_FMT": "檔案: %s\n進度: %.2f / %.2f MiB (%.2f MiB/s)",
+  "UPD_CHECKING": "正在檢查最新版本...",
+  "UPD_DOWNLOADING": "正在下載更新...",
+  "UPD_ERR_OFFLINE": "Wi-Fi 未連線",
+  "UPD_ERR_NET": "網路請求失敗",
+  "UPD_ERR_PARSE": "解析版本資訊失敗",
+  "UPD_ERR_NO_ASSET": "找不到相符的發布檔案",
+  "UPD_UPTODATE": "目前已是最新版本",
+  "UPD_UPTODATE_FMT": "目前版本: v%s\n最新版本: %s",
+  "UPD_AVAIL_TITLE": "發現新版本！",
+  "UPD_AVAIL_FMT": "目前: v%s -> 最新: %s\n檔案: %s (%.2f MiB)",
+  "UPD_FAILED": "更新失敗",
+  "UPD_DONE": "更新完成！",
+  "UPD_HINT_CLOSE": "[A / B] 返回",
+  "UPD_HINT_CANCEL": "[長按B] 取消下載",
+  "UPD_HINT_CONFIRM": "[A] 下載並更新    [B] 取消",
+  "UPD_HINT_DONE": "請重啟 3DSDrop 以使用新版本。\n[A / B] 返回"
 }

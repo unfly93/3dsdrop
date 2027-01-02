@@ -10,6 +10,8 @@
 #include "settings.h"
 #include "dir_picker.h"
 #include <arpa/inet.h>
+#include <ctype.h>
+#include <curl/curl.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <jansson.h>
@@ -32,7 +34,7 @@
 #define LS_DIRS_FILE "sdmc:/3ds/localsend3ds_dirs.txt"
 #define LS_MAX_DIRS 16
 
-typedef struct { char id[64], name[256], token[32]; u64 size; } ls_file_t;
+typedef struct { char id[64], name[256], token[32]; u64 size; bool isText; char preview[512]; } ls_file_t;
 typedef struct {
     volatile bool running; volatile bool cancelTransfer; volatile bool ciaInstallMode; Thread worker; int tcpSock, udpSock;
     ls_file_t files[LS_MAX_FILES]; int fileCount;
@@ -40,10 +42,289 @@ typedef struct {
     net_log_t log;
     u32 peakBps, avgBps, elapsedMs; u64 startMs;
     volatile int batchPending; volatile u64 batchLastMs;
+    LightLock msgLock;
+    char pendingUrl[512];
+    volatile bool hasPendingUrl;
+    char pullUrl[512];
+    volatile bool pullRequested;
+    char lastText[512];
     te_telemetry_t tele;
 } ls_ctx_t;
 
 static void ls_log(ls_ctx_t* c, const char* msg) { net_log_add(&c->log, msg); }
+
+static bool ls_extract_cia_url(const char* text, char* outUrl, size_t outSz) {
+    if(!text || !outUrl || outSz < 16) return false;
+    const char* p = text;
+    while(*p) {
+        const char* h1 = strstr(p, "http://");
+        const char* h2 = strstr(p, "https://");
+        const char* hit = NULL;
+        if(h1 && h2) hit = (h1 < h2) ? h1 : h2;
+        else hit = h1 ? h1 : h2;
+        if(!hit) return false;
+
+        size_t i = 0;
+        const char* q = hit;
+        while(*q && !isspace((unsigned char)*q) && *q != '"' && *q != '\'' && *q != '<' && *q != '>' && i + 1 < outSz) {
+            outUrl[i++] = *q++;
+        }
+        outUrl[i] = '\0';
+
+        /* Check if path portion ends with .cia */
+        const char* end = outUrl + i;
+        const char* qm = strchr(outUrl, '?');
+        const char* hs = strchr(outUrl, '#');
+        if(qm && qm < end) end = qm;
+        if(hs && hs < end) end = hs;
+        size_t pathLen = (size_t)(end - outUrl);
+        if(pathLen > 11 && cia_ends_with_ext((const char*)(end - 4))) {
+            return true;
+        }
+        p = q;
+    }
+    return false;
+}
+
+static void ls_on_text_message(ls_ctx_t* c, const char* txt) {
+    if(!txt || !txt[0]) return;
+    char clean[512];
+    size_t j = 0;
+    for(size_t i = 0; txt[i] && j + 1 < sizeof(clean); i++) {
+        char ch = txt[i];
+        clean[j++] = (ch == '\r' || ch == '\n') ? ' ' : ch;
+    }
+    clean[j] = '\0';
+
+    bool dup = false;
+    LightLock_Lock(&c->msgLock);
+    if(strcmp(c->lastText, clean) == 0) dup = true;
+    else snprintf(c->lastText, sizeof(c->lastText), "%s", clean);
+    LightLock_Unlock(&c->msgLock);
+    if(dup) return;
+
+    char lmsg[88];
+    snprintf(lmsg, sizeof(lmsg), TR(STR_LS_LOG_TEXT_FMT), clean);
+    ls_log(c, lmsg);
+    sound_play_ok();
+
+    char foundUrl[512];
+    if(ls_extract_cia_url(txt, foundUrl, sizeof(foundUrl))) {
+        LightLock_Lock(&c->msgLock);
+        snprintf(c->pendingUrl, sizeof(c->pendingUrl), "%s", foundUrl);
+        c->hasPendingUrl = true;
+        LightLock_Unlock(&c->msgLock);
+    }
+}
+
+typedef struct {
+    ls_ctx_t* ctx;
+    te_session_t sess;
+    bool sessStarted;
+    u8* initBuf;
+    u32 initLen;
+    u32 initCap;
+    u8* slotBuf;
+    u32 slotIdx;
+    u32 slotUsed;
+    u32 sessBlk;
+    u64 expectedTotal;
+    u64 writtenTotal;
+    u64 lastTime;
+    u32 bytesSince;
+    bool failed;
+    char fileName[256];
+    char errDetail[160];
+} ls_pull_t;
+
+static void ls_url_basename(const char* url, char* out, size_t outSz) {
+    const char* end = url + strlen(url);
+    const char* q = strchr(url, '?');
+    const char* h = strchr(url, '#');
+    if(q && q < end) end = q;
+    if(h && h < end) end = h;
+    const char* sl = end;
+    while(sl > url && sl[-1] != '/') sl--;
+    size_t len = (size_t)(end - sl);
+    if(len == 0) { snprintf(out, outSz, "remote.cia"); return; }
+    if(len >= outSz) len = outSz - 1;
+    memcpy(out, sl, len);
+    out[len] = '\0';
+}
+
+static bool ls_pull_start_session(ls_pull_t* p) {
+    if(p->sessStarted) return true;
+    if(p->initLen < LS_CIA_HDR_MIN || *(const u16*)p->initBuf != 0x2020) {
+        p->failed = true;
+        snprintf(p->errDetail, sizeof(p->errDetail), "%s", TR(STR_ERR_BAD_CIA));
+        return false;
+    }
+    if(!te_session_begin_ex(&p->sess, &p->ctx->tele, p->fileName, p->ctx->saveDir,
+                            p->expectedTotal, p->initBuf, p->initLen, true,
+                            p->errDetail, sizeof(p->errDetail))) {
+        p->failed = true;
+        return false;
+    }
+    p->sessStarted = true;
+    p->sessBlk = p->sess.blockSize ? p->sess.blockSize : te_get_block_size();
+    p->writtenTotal = p->initLen;
+    p->bytesSince = p->initLen;
+    p->ctx->tele.processed = p->writtenTotal;
+    if(p->ctx->tele.total < p->writtenTotal) p->ctx->tele.total = p->writtenTotal;
+    return true;
+}
+
+static size_t ls_pull_write_cb(char* ptr, size_t sz, size_t nm, void* ud) {
+    ls_pull_t* p = (ls_pull_t*)ud;
+    ls_ctx_t* c = p->ctx;
+    size_t n = sz * nm;
+    if(n == 0) return 0;
+    if(!c->running || c->cancelTransfer) {
+        p->failed = true;
+        snprintf(p->errDetail, sizeof(p->errDetail), "%s", TR(STR_ST_CANCELED));
+        return 0;
+    }
+
+    const u8* src = (const u8*)ptr;
+    size_t rem = n;
+    if(!p->sessStarted) {
+        size_t need = p->initCap - p->initLen;
+        size_t take = (rem < need) ? rem : need;
+        memcpy(p->initBuf + p->initLen, src, take);
+        p->initLen += (u32)take;
+        src += take;
+        rem -= take;
+        if(p->initLen >= p->initCap) {
+            if(!ls_pull_start_session(p)) return 0;
+        }
+    }
+
+    while(rem > 0) {
+        if(!p->slotBuf) {
+            if(!te_session_acquire_slot(&p->sess, &p->slotBuf, &p->slotIdx, &c->running, p->errDetail, sizeof(p->errDetail))) {
+                p->failed = true;
+                return 0;
+            }
+            p->slotUsed = 0;
+        }
+        size_t avail = p->sessBlk - p->slotUsed;
+        size_t take = (rem < avail) ? rem : avail;
+        memcpy(p->slotBuf + p->slotUsed, src, take);
+        p->slotUsed += (u32)take;
+        src += take;
+        rem -= take;
+        if(p->slotUsed >= p->sessBlk) {
+            if(!te_session_commit_slot(&p->sess, p->slotIdx, p->slotUsed, p->errDetail, sizeof(p->errDetail))) {
+                p->failed = true;
+                return 0;
+            }
+            p->writtenTotal += p->slotUsed;
+            p->bytesSince += p->slotUsed;
+            p->slotBuf = NULL;
+            p->slotUsed = 0;
+            c->tele.processed = p->writtenTotal;
+            if(c->tele.total < p->writtenTotal) c->tele.total = p->writtenTotal;
+            u64 now = osGetTime();
+            u64 dt = (now >= p->lastTime) ? (now - p->lastTime) : 0;
+            if(dt >= 1000 && p->bytesSince >= 128 * 1024) {
+                u32 curB = (u32)((u64)p->bytesSince * 1000ULL / dt);
+                c->tele.bytesPerSec = curB;
+                if((now - c->startMs) >= 2000 && curB <= 4 * 1048576U && curB > c->peakBps) c->peakBps = curB;
+                if(now > c->startMs) c->avgBps = (u32)((p->writtenTotal * 1000ULL) / (now - c->startMs));
+                p->bytesSince = 0;
+                p->lastTime = now;
+            }
+        }
+    }
+    return n;
+}
+
+static int ls_pull_xfer_cb(void* clientp, curl_off_t dltotal, curl_off_t dlnow, curl_off_t ultotal, curl_off_t ulnow) {
+    (void)dlnow; (void)ultotal; (void)ulnow;
+    ls_pull_t* p = (ls_pull_t*)clientp;
+    if(dltotal > 0) {
+        if(p->expectedTotal == 0) p->expectedTotal = (u64)dltotal;
+        if(p->ctx->tele.total < (u64)dltotal) p->ctx->tele.total = (u64)dltotal;
+    }
+    return (!p->ctx->running || p->ctx->cancelTransfer) ? 1 : 0;
+}
+
+static void ls_pull_url_cia(ls_ctx_t* c, const char* url) {
+    ls_pull_t p;
+    memset(&p, 0, sizeof(p));
+    p.ctx = c;
+    p.initCap = 32 * 1024;
+    ls_url_basename(url, p.fileName, sizeof(p.fileName));
+    snprintf(p.errDetail, sizeof(p.errDetail), "%s", TR(STR_ST_TRANSFER_FAILED));
+
+    p.initBuf = (u8*)memalign(0x1000, p.initCap);
+    if(!p.initBuf) {
+        ls_log(c, TR(STR_ERR_OOM));
+        sound_play_err();
+        return;
+    }
+
+    c->cancelTransfer = false;
+    c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0;
+    c->startMs = osGetTime();
+    p.lastTime = c->startMs;
+    snprintf(c->tele.currentFile, sizeof(c->tele.currentFile), "%s", p.fileName);
+    snprintf(c->tele.statusText, sizeof(c->tele.statusText), "%s", TR(STR_LS_PULLING_URL));
+    c->tele.processed = 0; c->tele.total = 0; c->tele.bytesPerSec = 0;
+    c->tele.active = true;
+
+    CURL* curl = curl_easy_init();
+    CURLcode cc = CURLE_FAILED_INIT;
+    long httpCode = 0;
+    if(curl) {
+        curl_easy_setopt(curl, CURLOPT_URL, url);
+        curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
+        curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
+        curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+        curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 20L);
+        curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, ls_pull_write_cb);
+        curl_easy_setopt(curl, CURLOPT_WRITEDATA, &p);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, ls_pull_xfer_cb);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &p);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        cc = curl_easy_perform(curl);
+        curl_easy_getinfo(curl, CURLINFO_RESPONSE_CODE, &httpCode);
+        curl_easy_cleanup(curl);
+    }
+
+    bool wasCanceled = c->cancelTransfer;
+    bool ok = (!wasCanceled && !p.failed && cc == CURLE_OK && httpCode == 200);
+    if(ok && !p.sessStarted) ok = ls_pull_start_session(&p);
+    if(ok && p.slotBuf && p.slotUsed > 0) {
+        if(!te_session_commit_slot(&p.sess, p.slotIdx, p.slotUsed, p.errDetail, sizeof(p.errDetail))) ok = false;
+        else { p.writtenTotal += p.slotUsed; c->tele.processed = p.writtenTotal; }
+        p.slotBuf = NULL;
+    }
+    if(p.sessStarted) {
+        ok = te_session_end(&p.sess, ok, p.expectedTotal, p.errDetail, sizeof(p.errDetail));
+    } else {
+        c->tele.active = false;
+    }
+    free(p.initBuf);
+    c->cancelTransfer = false;
+    c->elapsedMs = (u32)(osGetTime() - c->startMs);
+
+    char lmsg[88];
+    if(ok) {
+        snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_ST_IDLE));
+        sound_play_ok();
+        snprintf(lmsg, sizeof(lmsg), "[%s] %.60s", TR(STR_LS_TAG_URL_CIA), p.fileName);
+        ls_log(c, lmsg);
+    } else {
+        if(!wasCanceled) sound_play_err();
+        if(!wasCanceled && httpCode != 200 && httpCode != 0) snprintf(p.errDetail, sizeof(p.errDetail), "HTTP %ld", httpCode);
+        snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", wasCanceled ? TR(STR_ST_TRANSFER_CANCELED) : p.errDetail);
+        snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", wasCanceled ? TR(STR_TAG_CANCELED) : TR(STR_TAG_FAILED), p.fileName);
+        ls_log(c, lmsg);
+    }
+}
 
 static void san_rel(const char* in, char* out, size_t sz) {
     size_t j = 0;
@@ -141,10 +422,16 @@ static void handle_client(ls_ctx_t* c, int sock) {
         json_object_foreach(filesObj, key, val) {
             if(c->fileCount >= LS_MAX_FILES) break;
             ls_file_t* f = &c->files[c->fileCount];
+            memset(f, 0, sizeof(*f));
             snprintf(f->id, sizeof(f->id), "%s", key);
             const char* fn = json_string_value(json_object_get(val, "fileName"));
+            const char* ft = json_string_value(json_object_get(val, "fileType"));
+            const char* pv = json_string_value(json_object_get(val, "preview"));
             san_rel(fn ? fn : key, f->name, sizeof(f->name));
             f->size = (u64)json_integer_value(json_object_get(val, "size"));
+            f->isText = (ft && (strncasecmp(ft, "text/", 5) == 0 || strcasecmp(ft, "text") == 0));
+            if(pv && pv[0]) snprintf(f->preview, sizeof(f->preview), "%s", pv);
+            if(f->isText && f->preview[0]) ls_on_text_message(c, f->preview);
             snprintf(f->token, sizeof(f->token), "tok-%d", c->fileCount);
             json_object_set_new(respFiles, f->id, json_string(f->token));
             c->fileCount++;
@@ -162,6 +449,22 @@ static void handle_client(ls_ctx_t* c, int sock) {
         ls_file_t* target = NULL;
         for(int i = 0; i < c->fileCount; i++) if(strcmp(c->files[i].id, fileId)==0) { target = &c->files[i]; break; }
         if(!target) { send_resp(sock, 404, "Not Found", "text/plain", "Unknown fileId"); free(rxBuf); close(sock); return; }
+
+        if(target->isText) {
+            char tbuf[4096];
+            size_t tlen = 0;
+            while(tlen + 1 < sizeof(tbuf) && c->running) {
+                int r = http_stream_read(&br, (u8*)tbuf + tlen, (u32)(sizeof(tbuf) - 1 - tlen));
+                if(r > 0) tlen += (size_t)r;
+                else break;
+            }
+            tbuf[tlen] = '\0';
+            if(tlen > 0) ls_on_text_message(c, tbuf);
+            if(c->batchPending > 0) c->batchPending--;
+            c->batchLastMs = osGetTime();
+            send_resp(sock, 200, "OK", "text/plain", "");
+            free(rxBuf); close(sock); return;
+        }
 
         c->cancelTransfer = false;
         u64 totalSize = hasCL ? contentLen : target->size;
@@ -297,6 +600,15 @@ static void worker_fn(void* arg) {
             }
             if(now - lastAnn >= 1500) { broadcast_announce(c, true); lastAnn = now; }
         }
+        if(c->pullRequested && !c->tele.active) {
+            char reqUrl[512];
+            LightLock_Lock(&c->msgLock);
+            snprintf(reqUrl, sizeof(reqUrl), "%s", c->pullUrl);
+            c->pullRequested = false;
+            LightLock_Unlock(&c->msgLock);
+            if(reqUrl[0]) ls_pull_url_cia(c, reqUrl);
+            continue;
+        }
         if(c->tcpSock >= 0) { struct sockaddr_in ca; socklen_t cl = sizeof(ca); int cs = accept(c->tcpSock, (struct sockaddr*)&ca, &cl); if(cs >= 0) { handle_client(c, cs); continue; } }
         svcSleepThread(15 * 1000 * 1000LL);
     }
@@ -305,6 +617,7 @@ static void worker_fn(void* arg) {
 void localsend_srv_run(const char* ipStr) {
     ls_ctx_t* c = (ls_ctx_t*)calloc(1, sizeof(ls_ctx_t)); if(!c) return;
     net_log_init(&c->log);
+    LightLock_Init(&c->msgLock);
     c->running = true; c->ciaInstallMode = (g_settings.ciaInstallMode != 0); c->tcpSock = c->udpSock = -1;
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_LS_WAIT));
@@ -335,20 +648,42 @@ void localsend_srv_run(const char* ipStr) {
     c->worker = threadCreate(worker_fn, c, 0x10000, 0x18, core, false);
     if(!c->worker && core == 2) c->worker = threadCreate(worker_fn, c, 0x10000, 0x18, 1, false);
 
-    bool needDraw = true, prevAct = false;
+    bool needDraw = true, prevAct = false, prevPrompt = false;
     u64 prevP = ~0ULL, prevS = ~0ULL, lastDraw = 0; u32 prevLog = ~0U;
     char prevF[256] = {0}, prevSt[160] = {0}, prevId[160] = {0};
     while(aptMainLoop()) {
         hidScanInput(); u32 down = hidKeysDown(), held = hidKeysHeld();
         if(lcd_power_handle_wake(down, held)) { down = 0; needDraw = true; }
         if(prevAct && !c->tele.active) { lcd_power_wake(); needDraw = true; }
+        bool showUrlPrompt = (!c->tele.active && c->hasPendingUrl);
+        if(showUrlPrompt && !prevPrompt) { lcd_power_wake(); needDraw = true; }
+        prevPrompt = showUrlPrompt;
+
+        if(showUrlPrompt) {
+            if(down & KEY_A) {
+                LightLock_Lock(&c->msgLock);
+                snprintf(c->pullUrl, sizeof(c->pullUrl), "%s", c->pendingUrl);
+                c->hasPendingUrl = false;
+                c->pullRequested = true;
+                LightLock_Unlock(&c->msgLock);
+                needDraw = true;
+                down = 0;
+            } else if(down & KEY_B) {
+                LightLock_Lock(&c->msgLock);
+                c->hasPendingUrl = false;
+                c->pendingUrl[0] = '\0';
+                LightLock_Unlock(&c->msgLock);
+                needDraw = true;
+                down = 0;
+            }
+        }
         if(down & KEY_L) { lcd_power_toggle(); if(!lcd_power_is_off()) needDraw = true; down = 0; }
         if(down & KEY_START) break;
         if(down & KEY_B) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
         }
-        if(!c->tele.active) {
+        if(!c->tele.active && !showUrlPrompt) {
             if(down & KEY_Y) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); ls_log(c, c->ciaInstallMode ? TR(STR_LOG_MODE_AUTO) : TR(STR_LOG_MODE_SAVE)); needDraw = true; }
             else if(down & KEY_X) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; }
             else if(down & KEY_SELECT) {
@@ -373,6 +708,18 @@ void localsend_srv_run(const char* ipStr) {
             if(ui_frame_begin()) {
                 net_ui_draw_top(TR(STR_LS_TITLE), RGB8(32, 82, 136), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
                 net_ui_draw_bottom(&c->log, RGB8(140, 190, 255), TR(STR_LS_HINT));
+                if(showUrlPrompt) {
+                    char urlSnap[512];
+                    LightLock_Lock(&c->msgLock);
+                    snprintf(urlSnap, sizeof(urlSnap), "%s", c->pendingUrl);
+                    LightLock_Unlock(&c->msgLock);
+                    fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGBA8(8, 12, 20, 185));
+                    fb_fill_rect(GFX_BOTTOM, 14, 52, 292, 136, RGB8(28, 34, 48));
+                    fb_draw_rect_outline(GFX_BOTTOM, 14, 52, 292, 136, RGB8(59, 130, 246));
+                    font12_draw_text(GFX_BOTTOM, 24, 62, 272, RGB8(147, 197, 253), TR(STR_LS_URL_TITLE));
+                    font12_draw_text(GFX_BOTTOM, 24, 84, 272, RGB8(230, 236, 245), urlSnap);
+                    font12_draw_text(GFX_BOTTOM, 24, 162, 272, RGB8(134, 239, 172), TR(STR_LS_URL_HINT));
+                }
                 ui_frame_end();
             }
             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);

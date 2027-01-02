@@ -13,29 +13,29 @@
 
 ## Overview
 
-**3DSDrop** combines four wireless and local file-management workflows into one lightweight Nintendo 3DS homebrew application, built around a shared asynchronous ring-buffer transfer engine, Fusion Pixel 12px CJK/Latin bitmap rendering, and [`ctr-i18n`](https://github.com/unfly93/ctr-i18n) multilingual support.
+**3DSDrop v2.0** combines four wireless and local file-management workflows into a hardware-accelerated Nintendo 3DS homebrew workstation, powered by a **PICA200 `citro3d` 64 KiB dynamic glyph atlas** (Fusion Pixel 12px, 36,180 glyphs), a shared asynchronous ring-buffer transfer engine, and [`ctr-i18n`](https://github.com/unfly93/ctr-i18n) multilingual support.
 
 ### 4 Built-in Modes
 
 | # | Mode | Protocol / Port | Highlights |
 | --- | --- | --- | --- |
-| **1** | **LocalSend Receiver** | LocalSend v2 (`TCP/UDP :53317`) | LAN auto-discovery via multicast/broadcast; save files directly to custom SD directories or stream-install `.cia` files on the fly without extra SD space. |
-| **2** | **Web File Server** | HTTP (`TCP :8080`) | Modern browser-based SD card manager (`http://<3DS-IP>:8080/`): drag-and-drop file/folder upload, list/grid views, sort/search, cut/paste/rename/delete, right-click menu, and one-click `.cia` install vs. save prompt. |
-| **3** | **Local CIA Installer** | Local SDMC (`FSUSER` / `AM`) | Browse SD card directories, install or install-and-delete `.cia` files, delete files/folders, New 3DS Core 2 background prefetch ring, and automatic Seed import. |
+| **1** | **LocalSend Receiver** | LocalSend v2 (`TCP/UDP :53317`) | LAN auto-discovery via multicast/broadcast; save files atomically (`.part`) to custom SD directories, stream-install `.cia` files on the fly, receive text messages, and one-click pull-install `http(s)://...cia` URLs. |
+| **2** | **Web File Server** | HTTP/1.1 Keep-Alive (`TCP :8080`) | Full remote workstation (`http://<3DS-IP>:8080/`) with on-screen QR code: live battery/SD status capsule, quick bookmarks (`/cias`, `/3ds`, `/luma/titles`, `/DCIM`), image preview, remote local-CIA install, remote settings & live logs drawers, critical system-path delete guardrail, and 256K downloads. |
+| **3** | **Local CIA Installer** | Local SDMC (`FSUSER` / `AM`) | Dynamic directory list (up to 4,096 items), zero-deswizzle 48×48 SMDH icon & metadata preview with install status, multi-select batch install/install-and-delete queue, New 3DS Core 2 prefetch ring, and offline `seeddb.bin` + optional CDN Seed import. |
 | **4** | **CIA Bridge Receiver** | FBI / CIA Bridge (`TCP :5000`, `UDP :5001`) | Compatible with PC push tools; supports optional HTTP `gzip`/`deflate` (`zlib`) streaming decompression with configurable compression level and buffer sizes. |
 
 ---
 
 ## Key Features
 
-- **Asynchronous Ring-Buffer Transfer Engine**: Decouples network receive and SD/AM writes via configurable slot queues (`0` direct mode or `2`–`32` slots) and contiguous batch writes (`512K`–`4M`), with automatic OOM fallback and concise degradation reports.
-- **Tuned Local CIA Installation**: Supports `128K`–`2M` block sizes, double buffering, New 3DS Core 2 background prefetch (`1`–`2` slots), shared FS priority presets, UI refresh throttling (`1s` / `No Refresh`), sleep prevention during installation, and optional ARM11 tick profiling (`Tick Debug`).
-- **Automatic Seed Import**: Checks offline `sdmc:/fbi/seed/<TitleID>.dat` first for zero-wait imports, then falls back to Nintendo CDN when Wi-Fi is connected for standard `00040000` titles.
-- **Custom Save Directory Manager**: Press `X` in LocalSend or CIA Bridge mode to manage up to 16 preset save paths, add paths via `swkbd`, reorder with `L`/`R`, or delete entries.
-- **Multilingual 3DS & Web UI**:
-  - 3DS UI powered by [`ctr-i18n`](https://github.com/unfly93/ctr-i18n) with built-in **English** and **简体中文**, auto-detecting the 3DS system language (`Auto`) and supporting live switching in **Settings → Language**.
-  - Drop community translation packs (`<lang>.json`, e.g., `ja.json`, `zh-TW.json`, `fr.json`) into `sdmc:/3ds/3dsdrop/lang/` for hot-override discovery with runtime ARM32 `printf` format validation.
-  - Web UI includes built-in `English` / `简体中文` localization, a toolbar language switcher, and automatic sync with the console's active language via `/api/info`.
+- **PICA200 GPU Bitmap Engine (`citro3d`)**: Renders Fusion Pixel 12px bitmaps at 60fps via a 64 KiB `512×256 GPU_A4` dynamic Morton glyph atlas (`GPU_NEAREST`), VRAM render targets (zero depth buffer), semi-transparent modals, ETA estimation, and zero-deswizzle `RGB565` SMDH icon upload—staying well within Old 3DS RAM budgets.
+- **Safe & Fast Transfer Engine**: True HTTP/1.1 Keep-Alive, pre-transfer SD free-space checks, `.part` atomic file commits, configurable async slot queues (`0` direct or `2`–`32` slots) with contiguous batch writes (`512K`–`4M`), and human-readable 3DS `AM/FS` error diagnostics.
+- **Smart Seed Import & Screen-Off Power Saving**: Searches `sdmc:/fbi/seed/<TitleID>.dat` → `sdmc:/gm9/support/seeddb.bin` / `sdmc:/3ds/seeddb.bin` → optional Nintendo CDN (`Online Seed` toggle). Press `L` during transfers or local installs to toggle dual-screen LCD backlight off (`gspLcd` + `aptHook` auto-wake protection).
+- **In-App GitHub Releases Self-Updater**: Press `X` in **Settings** to check `releases/latest` and update in place (atomic `.3dsx` replacement or streaming `.cia` self-install).
+- **Multilingual 3DS & Web UI (4 Built-in Locales)**:
+  - Powered by [`ctr-i18n`](https://github.com/unfly93/ctr-i18n) with built-in **English**, **简体中文**, **繁體中文**, and **日本語**, auto-detecting the console language (`Auto`) with live preview in **Settings → Language**.
+  - Drop community translation packs (`<lang>.json`, e.g., `fr.json`, `es.json`) into `sdmc:/3ds/3dsdrop/lang/` for hot-override discovery with runtime ARM32 `printf` format validation.
+  - Web UI supports all 4 built-in languages with a toolbar switcher and automatic sync with the console's active language via `/api/info`.
 
 ---
 
@@ -61,8 +61,9 @@ Download the latest release (or pre-release) from [GitHub Releases](https://gith
 ### Transfer Modes (LocalSend / Web / CIA Bridge)
 | Input | Action |
 | --- | --- |
-| `X` | Open Custom Directory Manager *(LocalSend & CIA Bridge)* |
+| `X` | Open Custom Directory Manager *(LocalSend & CIA Bridge)* / Toggle QR Code & Activity Log *(Web)* |
 | `Y` | Toggle `.cia` mode: `Auto-Install` / `Save Only` *(LocalSend & CIA Bridge)* |
+| `L` | Toggle dual-screen LCD backlight off for power saving (any button wakes) |
 | `SELECT` | Open Settings (when idle) |
 | `B` | Cancel active transfer, or return to Home when idle |
 | `START` | Return to Home |
@@ -70,10 +71,11 @@ Download the latest release (or pre-release) from [GitHub Releases](https://gith
 ### Local CIA Installer
 | Input | Action |
 | --- | --- |
-| `Up` / `Down` | Move cursor (hold for repeat) |
-| `L` / `R` | Page up / down (10 items) |
-| `A` | Open folder or install `.cia` |
-| `X` | Install and delete `.cia` |
+| `Up` / `Down` | Move cursor (hold for repeat; hover 150ms for SMDH icon & metadata) |
+| `Left` / `Right` | Toggle select-all `.cia` in folder / mark-unmark current `.cia` for batch queue |
+| `L` / `R` | Page up / down (10 items); press `L` during install to toggle LCD backlight off |
+| `A` | Open folder, install `.cia`, or start batch install when items are marked |
+| `X` | Install and delete `.cia` (or batch install & delete when marked) |
 | `Y` | Delete selected file or folder (recursive) |
 | `SELECT` | Open Settings |
 | `B` | Parent directory / return to Home (hold `B` during install to cancel) |
@@ -85,6 +87,7 @@ Download the latest release (or pre-release) from [GitHub Releases](https://gith
 | `L` / `R` | Switch tab (`General & Local` / `Network`) |
 | `Up` / `Down` | Select option |
 | `Left` / `Right` | Change value (Language previews immediately) |
+| `X` | Check for updates via GitHub Releases (`.3dsx` / `.cia` self-update) |
 | `Y` | Reset to hardware-recommended defaults (New 3DS / Old 3DS) |
 | `A` | Save settings without exiting |
 | `B` / `SELECT` | Return (unsaved changes are reverted) |
@@ -101,6 +104,7 @@ Download the latest release (or pre-release) from [GitHub Releases](https://gith
 | `sdmc:/3ds/localsend3ds_dirs.txt` | Custom directory preset list |
 | `sdmc:/3ds/3dsdrop/lang/*.json` | Optional community language packs / hot overrides for `ctr-i18n` |
 | `sdmc:/fbi/seed/<TitleID>.dat` | Optional offline 16-byte CIA seed files |
+| `sdmc:/gm9/support/seeddb.bin` | Optional offline GodMode9 Seed database (also checks `sdmc:/3ds/seeddb.bin`) |
 
 ---
 
@@ -132,8 +136,9 @@ make check-i18n
 git clone --recursive https://github.com/unfly93/3dsdrop.git
 cd 3dsdrop
 
-# Validate locale JSON files and printf placeholders
+# Validate locale JSON files & run host GPU Morton/A4 atlas tests
 make check-i18n
+make test-gpu
 
 # Build output/3dsdrop.3dsx and output/3dsdrop.cia
 make

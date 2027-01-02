@@ -99,7 +99,7 @@
   "SET_STATUS_SAVED": "保存しました！続けて設定または [B/SEL] で戻る",
   "SET_STATUS_ERR": "設定の保存に失敗。SDカードを確認してください",
   "SET_SYS_FMT": "機種: %s  CPU上限: 30%%\nメモリ: 使用 %.1f / 空き %.1f MiB",
-  "SET_HINT": "[上下] 選択  [左右] 変更  [L/R] タブ切替\n[Y] 初期値に戻す   [A] 保存(継続)\n[B / SELECT] 戻る",
+  "SET_HINT": "[上下] 選択  [左右] 変更  [L/R] タブ切替\n[X] 更新確認  [Y] 初期化  [A] 保存  [B] 戻る",
 
   "NETUI_STATS_FMT": "%s\n%s\nファイル: %s\n進捗: %.2f / %.2f MiB (%.1f%%)\n速度: %.2f MiB/s  最大: %.2f  平均: %.2f\n経過: %.1fs  残り: %s  枠:%lu/%lu 待:%lu\n塊:%luK 緩衝:%luK  RAM:使%.1f/空%.1fM",
   "NETUI_PERF_FMT": "計測: 受%.2fs 書%.2fs 待%.2fs 描%.2fs",
@@ -264,5 +264,35 @@
   "ERR_FIRST_READ_PREFIX": "先頭読込失敗",
   "ERR_OPEN_PREFIX": "オープン失敗",
   "ERR_CLOSE_PREFIX": "クローズ失敗",
-  "ERR_RENAME_PREFIX": "確定リネーム失敗"
+  "ERR_RENAME_PREFIX": "確定リネーム失敗",
+
+  "LS_LOG_TEXT_FMT": "[テキスト] %.72s",
+  "LS_PULLING_URL": "URL から CIA を取得導入中...",
+  "LS_TAG_URL_CIA": "URL導入",
+  "LS_URL_TITLE": "CIA リンクを検出 - 導入しますか？",
+  "LS_URL_HINT": "[A] ダウンロード導入    [B] 無視",
+
+  "WEB_ST_REMOTE_INST": "リモートで CIA を導入中...",
+  "WEB_LOG_REMOTE_INST_FMT": "[遠隔導入] %.56s",
+  "WEB_LOG_SETTINGS_SAVED": "[設定] Web から更新・保存しました",
+
+  "UPD_TITLE": "アップデート確認 (GitHub)",
+  "UPD_ENV_FMT": "現在: v%s (%s)",
+  "UPD_DL_FMT": "対象: %s\n進捗: %.2f / %.2f MiB (%.2f MiB/s)",
+  "UPD_CHECKING": "最新バージョンを確認中...",
+  "UPD_DOWNLOADING": "アップデートをダウンロード中...",
+  "UPD_ERR_OFFLINE": "Wi-Fi が未接続です",
+  "UPD_ERR_NET": "通信に失敗しました",
+  "UPD_ERR_PARSE": "リリース情報の解析に失敗",
+  "UPD_ERR_NO_ASSET": "対応する配布ファイルが見つかりません",
+  "UPD_UPTODATE": "最新バージョンです",
+  "UPD_UPTODATE_FMT": "現在: v%s\n最新: %s",
+  "UPD_AVAIL_TITLE": "新しいバージョンがあります！",
+  "UPD_AVAIL_FMT": "現在: v%s -> 最新: %s\n配布: %s (%.2f MiB)",
+  "UPD_FAILED": "アップデートに失敗しました",
+  "UPD_DONE": "アップデート完了！",
+  "UPD_HINT_CLOSE": "[A / B] 戻る",
+  "UPD_HINT_CANCEL": "[B長押し] ダウンロード中止",
+  "UPD_HINT_CONFIRM": "[A] 更新を実行    [B] キャンセル",
+  "UPD_HINT_DONE": "新バージョンを使うには 3DSDrop を再起動してください。\n[A / B] 戻る"
 }

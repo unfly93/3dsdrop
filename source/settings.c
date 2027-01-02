@@ -1,6 +1,7 @@
 #include "settings.h"
 #include "app_i18n.h"
 #include "font12.h"
+#include "self_update.h"
 #include "sound.h"
 #include <malloc.h>
 #include <stdint.h>
@@ -399,6 +400,11 @@ bool settings_menu_run(void) {
             }
             statusId = STR_SET_STATUS_MOD;
             needTop = true; needBot = true;
+        }
+        if(d & KEY_X) {
+            self_update_run_ui();
+            needTop = true; needBot = true;
+            continue;
         }
         if(d & KEY_Y) {
             settings_fill_defaults(&tmp);

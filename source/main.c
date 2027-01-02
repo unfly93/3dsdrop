@@ -8,6 +8,8 @@
 #include "settings.h"
 #include "dir_picker.h"
 #include "lcd_power.h"
+#include "self_update.h"
+#include "version.h"
 #include <3ds.h>
 #include <arpa/inet.h>
 #include <malloc.h>
@@ -106,7 +108,7 @@ static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result sr
     bool online = (strcmp(ipStr, "0.0.0.0") != 0);
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
     fb_fill_rect(GFX_TOP, 0, 0, 400, 26, RGB8(36, 78, 130));
-    font12_draw_text(GFX_TOP, 12, 7, 200, RGB8(255, 255, 255), "3DSDrop");
+    font12_draw_text(GFX_TOP, 12, 7, 220, RGB8(255, 255, 255), APP_NAME " v" APP_VERSION);
     fb_draw_topbar_status();
     fb_fill_rect(GFX_TOP, 12, 36, 376, 54, RGB8(24, 30, 42));
     fb_draw_rect_outline(GFX_TOP, 12, 36, 376, 54, RGB8(45, 55, 75));
@@ -127,7 +129,7 @@ static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result sr
     font12_draw_text(GFX_TOP, 22, 197, 356, RGB8(200, 210, 225), sel == 0 ? TR(STR_DESC_LOCALSEND) : (sel == 1 ? TR(STR_DESC_WEB) : (sel == 2 ? TR(STR_DESC_BROWSER) : TR(STR_DESC_BRIDGE))));
 }
 int main(int argc, char* argv[]) {
-    (void)argc; (void)argv;
+    self_update_set_exec_path((argc > 0 && argv) ? argv[0] : NULL);
     gfxInitDefault();
     romfsInit();
     font12_init("romfs:/font12.bin");

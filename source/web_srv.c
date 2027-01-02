@@ -1,8 +1,10 @@
 #include "web_srv.h"
 #include "app_i18n.h"
 #include "cia_install.h"
+#include "ctr_err.h"
 #include "lcd_power.h"
 #include "qrencode.h"
+#include "sound.h"
 #include "version.h"
 #include "font12.h"
 #include "transfer_engine.h"
@@ -39,9 +41,33 @@ typedef struct {
     u32 peakBps, avgBps, elapsedMs; u64 startMs;
     FS_Archive sdmcArch;
     te_telemetry_t tele;
+
+    LightLock opLock;
+    volatile bool remoteInstalling;
+    volatile bool remoteInstallOk;
+    volatile bool remoteInstallDone;
+    Thread installThread;
+    char remoteInstallPath[512];
+    char remoteInstallErr[160];
 } web_ctx_t;
 
 static void web_log(web_ctx_t* c, const char* msg) { net_log_add(&c->log, msg); }
+
+static bool web_is_busy(const web_ctx_t* c) {
+    return c->tele.active || c->remoteInstalling;
+}
+
+static const char* web_mime_for_path(const char* p) {
+    if(!p) return "application/octet-stream";
+    const char* dot = strrchr(p, '.');
+    if(!dot) return "application/octet-stream";
+    if(strcasecmp(dot, ".png") == 0) return "image/png";
+    if(strcasecmp(dot, ".jpg") == 0 || strcasecmp(dot, ".jpeg") == 0) return "image/jpeg";
+    if(strcasecmp(dot, ".gif") == 0) return "image/gif";
+    if(strcasecmp(dot, ".webp") == 0) return "image/webp";
+    if(strcasecmp(dot, ".bmp") == 0) return "image/bmp";
+    return "application/octet-stream";
+}
 
 static void sock_close_gentle(int sock) {
     if(sock >= 0) {
@@ -258,6 +284,135 @@ static Result make_u16(FS_Path* fsp, u16* buf, size_t cap, const char* utf8) {
     return 0;
 }
 
+static void web_remote_install_fn(void* arg) {
+    web_ctx_t* c = (web_ctx_t*)arg;
+    char path[512];
+    snprintf(path, sizeof(path), "%s", c->remoteInstallPath);
+    const char* base = strrchr(path, '/');
+    base = (base && base[1]) ? (base + 1) : path;
+
+    char err[160] = {0};
+    bool ok = false, canceled = false;
+    FS_Archive arch = 0;
+    Handle fh = 0, amh = 0;
+    u64 fsz = 0, tid = 0, off = 0;
+
+    u32 blkSz = 256 * 1024;
+    u8* buf = (u8*)memalign(0x1000, blkSz);
+    if(!buf) { blkSz = 128 * 1024; buf = (u8*)memalign(0x1000, blkSz); }
+    if(!buf) {
+        snprintf(err, sizeof(err), "%s", TR(STR_ERR_OOM));
+        goto done;
+    }
+
+    u16 u16b[512]; FS_Path fsp;
+    Result r = FSUSER_OpenArchive(&arch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
+    if(R_FAILED(r) || R_FAILED(r = make_u16(&fsp, u16b, 512, path)) ||
+       R_FAILED(r = FSUSER_OpenFile(&fh, arch, fsp, FS_OPEN_READ, 0)) ||
+       R_FAILED(r = FSFILE_GetSize(fh, &fsz))) {
+        ctr_err_format(r, TR(STR_ERR_OPEN_PREFIX), err, sizeof(err));
+        goto done;
+    }
+
+    u32 initWant = (fsz < blkSz) ? (u32)fsz : blkSz;
+    u32 got = 0;
+    r = FSFILE_Read(fh, &got, 0, buf, initWant);
+    if(R_FAILED(r) || got == 0) {
+        ctr_err_format(r, TR(STR_ERR_FIRST_READ_PREFIX), err, sizeof(err));
+        goto done;
+    }
+
+    if(R_FAILED(cia_prepare_and_start_ex(buf, got, fsz, &tid, &amh, err, sizeof(err)))) {
+        goto done;
+    }
+
+    aptSetSleepAllowed(false);
+    c->cancelTransfer = false;
+    c->peakBps = 0; c->avgBps = 0; c->elapsedMs = 0;
+    c->startMs = osGetTime();
+    snprintf(c->tele.currentFile, sizeof(c->tele.currentFile), "%s", base);
+    snprintf(c->tele.statusText, sizeof(c->tele.statusText), "%s", TR(STR_WEB_ST_REMOTE_INST));
+    c->tele.degradeReport[0] = '\0';
+    c->tele.processed = 0; c->tele.total = fsz; c->tele.bytesPerSec = 0;
+    c->tele.queueUsed = 0; c->tele.queueSlots = 0; c->tele.waitFullCount = 0;
+    c->tele.active = true;
+
+    ok = true;
+    u64 tLast = c->startMs;
+    u32 bSince = 0;
+    while(ok && off < fsz && c->running) {
+        if(c->cancelTransfer) {
+            ok = false; canceled = true;
+            snprintf(err, sizeof(err), "%s", TR(STR_ST_CANCELED));
+            break;
+        }
+        u32 wr = 0;
+        Result wrRes = FSFILE_Write(amh, &wr, off, buf, got, 0);
+        if(R_FAILED(wrRes) || wr != got) {
+            ok = false;
+            ctr_err_format(wrRes, TR(STR_ERR_WRITE_PREFIX), err, sizeof(err));
+            break;
+        }
+        off += wr;
+        bSince += wr;
+        c->tele.processed = off;
+        u64 now = osGetTime();
+        u64 dt = (now >= tLast) ? (now - tLast) : 0;
+        if(dt >= 1000 && bSince >= 128 * 1024) {
+            u32 curB = (u32)((u64)bSince * 1000ULL / dt);
+            c->tele.bytesPerSec = curB;
+            if((now - c->startMs) >= 2000 && curB <= 8 * 1048576U && curB > c->peakBps) c->peakBps = curB;
+            if(now > c->startMs) c->avgBps = (u32)((off * 1000ULL) / (now - c->startMs));
+            bSince = 0; tLast = now;
+        }
+        if(off >= fsz) break;
+        u32 want = ((fsz - off) < blkSz) ? (u32)(fsz - off) : blkSz;
+        Result rdRes = FSFILE_Read(fh, &got, off, buf, want);
+        if(R_FAILED(rdRes) || got == 0) {
+            ok = false;
+            ctr_err_format(rdRes, TR(STR_ERR_READ_PREFIX), err, sizeof(err));
+            break;
+        }
+    }
+
+    if(ok) {
+        snprintf(c->tele.statusText, sizeof(c->tele.statusText), "%s", TR(STR_CB_STAGE_FINISHING));
+        if(R_FAILED(cia_finish_and_seed(amh, tid, err, sizeof(err)))) ok = false;
+        else c->tele.installedCount++;
+    } else {
+        AM_CancelCIAInstall(amh);
+    }
+    aptSetSleepAllowed(true);
+
+done:
+    if(fh) FSFILE_Close(fh);
+    if(arch) FSUSER_CloseArchive(arch);
+    free(buf);
+    c->elapsedMs = (c->startMs > 0) ? (u32)(osGetTime() - c->startMs) : 0;
+    c->tele.active = false;
+    c->cancelTransfer = false;
+
+    char lmsg[88];
+    if(ok) {
+        snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_ST_IDLE));
+        snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_REMOTE_INST_FMT), base);
+        web_log(c, lmsg);
+        sound_play_ok();
+    } else {
+        snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", canceled ? TR(STR_ST_TRANSFER_CANCELED) : err);
+        snprintf(lmsg, sizeof(lmsg), "[%s] %.55s", canceled ? TR(STR_TAG_CANCELED) : TR(STR_TAG_FAILED), base);
+        web_log(c, lmsg);
+        if(!canceled) sound_play_err();
+    }
+
+    LightLock_Lock(&c->opLock);
+    c->remoteInstallOk = ok;
+    snprintf(c->remoteInstallErr, sizeof(c->remoteInstallErr), "%s", ok ? "" : err);
+    c->remoteInstallDone = true;
+    c->remoteInstalling = false;
+    LightLock_Unlock(&c->opLock);
+}
+
 static void handle_web(web_ctx_t* c, int sock) {
     te_configure_client_socket(sock);
     for(int ka = 0; ka < 100 && c->running; ka++) {
@@ -340,9 +495,63 @@ static void handle_web(web_ctx_t* c, int sock) {
             json_object_set_new(o, "battery", json_integer(bat));
             json_object_set_new(o, "charging", json_boolean(chg));
             json_object_set_new(o, "active", json_boolean(c->tele.active));
+            json_object_set_new(o, "installing", json_boolean(c->remoteInstalling));
+            json_object_set_new(o, "file", json_string(c->tele.currentFile));
+            json_object_set_new(o, "status", json_string(c->tele.active ? c->tele.statusText : c->idleStatus));
+            json_object_set_new(o, "processed", json_integer((json_int_t)c->tele.processed));
+            json_object_set_new(o, "total", json_integer((json_int_t)c->tele.total));
             json_object_set_new(o, "speed", json_integer(c->tele.bytesPerSec));
             json_object_set_new(o, "installed", json_integer(c->tele.installedCount));
             json_object_set_new(o, "saved", json_integer(c->tele.savedCount));
+            LightLock_Lock(&c->opLock);
+            json_object_set_new(o, "lastInstallOk", json_boolean(c->remoteInstallOk));
+            json_object_set_new(o, "lastInstallErr", json_string(c->remoteInstallErr));
+            LightLock_Unlock(&c->opLock);
+            char* s = json_dumps(o, JSON_COMPACT);
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", s, strlen(s), keepAlive)) keepAlive = false;
+            free(s); json_decref(o);
+        }
+        else if(strcmp(path, "/api/logs") == 0) {
+            json_t* arr = json_array();
+            u32 seq = 0;
+            LightLock_Lock(&c->log.lock);
+            seq = c->log.seq;
+            for(int i = 0; i < c->log.count; i++) {
+                json_array_append_new(arr, json_string(c->log.lines[i]));
+            }
+            LightLock_Unlock(&c->log.lock);
+            json_t* o = json_object();
+            json_object_set_new(o, "ok", json_true());
+            json_object_set_new(o, "seq", json_integer(seq));
+            json_object_set_new(o, "lines", arr);
+            char* s = json_dumps(o, JSON_COMPACT);
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", s, strlen(s), keepAlive)) keepAlive = false;
+            free(s); json_decref(o);
+        }
+        else if(strcmp(path, "/api/settings") == 0) {
+            json_t* o = json_object();
+            json_object_set_new(o, "ok", json_true());
+            json_object_set_new(o, "lang", json_string(g_settings.lang));
+            json_object_set_new(o, "activeLang", json_string(ctr_i18n_active_code()));
+            json_object_set_new(o, "localPerfDebug", json_integer(g_settings.localPerfDebug));
+            json_object_set_new(o, "localBlkIdx", json_integer(g_settings.localBlkIdx));
+            json_object_set_new(o, "localDblBuf", json_integer(g_settings.localDblBuf));
+            json_object_set_new(o, "localPrefetch", json_integer(g_settings.localPrefetch));
+            json_object_set_new(o, "localPrefetchSlots", json_integer(g_settings.localPrefetchSlots));
+            json_object_set_new(o, "localFsPrioIdx", json_integer(g_settings.localFsPrioIdx));
+            json_object_set_new(o, "localRefreshIdx", json_integer(g_settings.localRefreshIdx));
+            json_object_set_new(o, "ciaInstallMode", json_integer(g_settings.ciaInstallMode));
+            json_object_set_new(o, "onlineSeedFetch", json_integer(g_settings.onlineSeedFetch));
+            json_object_set_new(o, "netPerfDebug", json_integer(g_settings.netPerfDebug));
+            json_object_set_new(o, "netSocBufIdx", json_integer(g_settings.netSocBufIdx));
+            json_object_set_new(o, "netSockBufIdx", json_integer(g_settings.netSockBufIdx));
+            json_object_set_new(o, "netLsRxBufIdx", json_integer(g_settings.netLsRxBufIdx));
+            json_object_set_new(o, "netBlkIdx", json_integer(g_settings.netBlkIdx));
+            json_object_set_new(o, "netSlotsIdx", json_integer(g_settings.netSlotsIdx));
+            json_object_set_new(o, "netBatchIdx", json_integer(g_settings.netBatchIdx));
+            json_object_set_new(o, "netBridgeZlib", json_integer(g_settings.netBridgeZlib));
+            json_object_set_new(o, "netZlibInIdx", json_integer(g_settings.netZlibInIdx));
+            json_object_set_new(o, "netZlibLevelIdx", json_integer(g_settings.netZlibLevelIdx));
             char* s = json_dumps(o, JSON_COMPACT);
             if(!send_r_ex(c, sock, 200, "OK", "application/json", s, strlen(s), keepAlive)) keepAlive = false;
             free(s); json_decref(o);
@@ -399,8 +608,8 @@ static void handle_web(web_ctx_t* c, int sock) {
             } else {
                 char rh[256];
                 int hn = snprintf(rh, sizeof(rh),
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %llu\r\n%s\r\n",
-                    (unsigned long long)fsz,
+                    "HTTP/1.1 200 OK\r\nContent-Type: %s\r\nContent-Length: %llu\r\n%s\r\n",
+                    web_mime_for_path(p), (unsigned long long)fsz,
                     keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n" : "Connection: close\r\n");
                 u64 off = 0;
                 if(hn > 0 && sock_send_all(sock, rh, (size_t)hn, &c->running, &c->cancelTransfer)) {
@@ -427,6 +636,12 @@ static void handle_web(web_ctx_t* c, int sock) {
     }
 
     else if(strcmp(method, "PUT") == 0 && strcmp(path, "/api/file") == 0) {
+        if(web_is_busy(c)) {
+            const char* b = "{\"ok\":false,\"error\":\"3DS busy\"}";
+            send_r_ex(c, sock, 409, "Conflict", "application/json", b, strlen(b), false);
+            keepAlive = false;
+            break;
+        }
         char rawP[512], p[512];
         get_qdec(url, "path", rawP, sizeof(rawP)); san_sd(rawP, p, sizeof(p));
         const char* sl = strrchr(p, '/');
@@ -544,44 +759,160 @@ static void handle_web(web_ctx_t* c, int sock) {
         }
     }
 
-    else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/mkdir") == 0) {
-        char rawP[512], p[512]; get_qdec(url, "path", rawP, sizeof(rawP)); san_sd(rawP, p, sizeof(p));
-        FS_Archive arch = c->sdmcArch;
-        if(arch) {
-            u16 u16b[512]; FS_Path fsp; if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) FSUSER_CreateDirectory(arch, fsp, 0);
-            char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_MKDIR_FMT), p); web_log(c, lmsg);
+    else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/install") == 0) {
+        if(web_is_busy(c)) {
+            const char* b = "{\"ok\":false,\"error\":\"3DS busy\"}";
+            if(!send_r_ex(c, sock, 409, "Conflict", "application/json", b, strlen(b), keepAlive)) keepAlive = false;
+        } else {
+            char rawP[512], p[512];
+            get_qdec(url, "path", rawP, sizeof(rawP)); san_sd(rawP, p, sizeof(p));
+            if(!cia_ends_with_ext(p)) {
+                const char* b = "{\"ok\":false,\"error\":\"Not a CIA file\"}";
+                if(!send_r_ex(c, sock, 400, "Bad Request", "application/json", b, strlen(b), keepAlive)) keepAlive = false;
+            } else {
+                if(c->installThread) {
+                    threadJoin(c->installThread, U64_MAX);
+                    threadFree(c->installThread);
+                    c->installThread = NULL;
+                }
+                LightLock_Lock(&c->opLock);
+                snprintf(c->remoteInstallPath, sizeof(c->remoteInstallPath), "%s", p);
+                c->remoteInstallErr[0] = '\0';
+                c->remoteInstallOk = false;
+                c->remoteInstallDone = false;
+                c->remoteInstalling = true;
+                LightLock_Unlock(&c->opLock);
+
+                c->installThread = threadCreate(web_remote_install_fn, c, 0x10000, 0x1E, 0, false);
+                if(!c->installThread) {
+                    LightLock_Lock(&c->opLock);
+                    c->remoteInstalling = false;
+                    LightLock_Unlock(&c->opLock);
+                    const char* b = "{\"ok\":false,\"error\":\"Thread failed\"}";
+                    if(!send_r_ex(c, sock, 500, "Error", "application/json", b, strlen(b), keepAlive)) keepAlive = false;
+                } else {
+                    if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
+                }
+            }
         }
-        if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
+    }
+
+    else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/settings") == 0) {
+        if(web_is_busy(c)) {
+            const char* b = "{\"ok\":false,\"error\":\"3DS busy\"}";
+            send_r_ex(c, sock, 409, "Conflict", "application/json", b, strlen(b), false);
+            keepAlive = false;
+            break;
+        }
+        size_t want = (contentLen > 4095) ? 4095 : (size_t)contentLen;
+        char jbuf[4096];
+        size_t got = 0;
+        if(preLen > 0) {
+            size_t tk = ((size_t)preLen < want) ? (size_t)preLen : want;
+            memcpy(jbuf, preBody, tk);
+            got = tk;
+        }
+        while(got < want && c->running) {
+            int r = sock_recv_timeout(sock, jbuf + got, want - got, WEB_IDLE_MS, &c->running, NULL);
+            if(r > 0) got += (size_t)r;
+            else break;
+        }
+        jbuf[got] = '\0';
+        json_error_t jerr;
+        json_t* root = json_loads(jbuf, 0, &jerr);
+        if(!root || !json_is_object(root)) {
+            if(root) json_decref(root);
+            const char* b = "{\"ok\":false,\"error\":\"Invalid JSON\"}";
+            if(!send_r_ex(c, sock, 400, "Bad Request", "application/json", b, strlen(b), keepAlive)) keepAlive = false;
+        } else {
+            json_t* v;
+            if((v = json_object_get(root, "lang")) && json_is_string(v))
+                snprintf(g_settings.lang, sizeof(g_settings.lang), "%s", json_string_value(v));
+            if((v = json_object_get(root, "localPerfDebug")) && json_is_integer(v)) g_settings.localPerfDebug = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "localBlkIdx")) && json_is_integer(v)) g_settings.localBlkIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "localDblBuf")) && json_is_integer(v)) g_settings.localDblBuf = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "localPrefetch")) && json_is_integer(v)) g_settings.localPrefetch = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "localPrefetchSlots")) && json_is_integer(v)) g_settings.localPrefetchSlots = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "localFsPrioIdx")) && json_is_integer(v)) g_settings.localFsPrioIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "localRefreshIdx")) && json_is_integer(v)) g_settings.localRefreshIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "ciaInstallMode")) && json_is_integer(v)) g_settings.ciaInstallMode = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "onlineSeedFetch")) && json_is_integer(v)) g_settings.onlineSeedFetch = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netPerfDebug")) && json_is_integer(v)) g_settings.netPerfDebug = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netSocBufIdx")) && json_is_integer(v)) g_settings.netSocBufIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netSockBufIdx")) && json_is_integer(v)) g_settings.netSockBufIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netLsRxBufIdx")) && json_is_integer(v)) g_settings.netLsRxBufIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netBlkIdx")) && json_is_integer(v)) g_settings.netBlkIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netSlotsIdx")) && json_is_integer(v)) g_settings.netSlotsIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netBatchIdx")) && json_is_integer(v)) g_settings.netBatchIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netBridgeZlib")) && json_is_integer(v)) g_settings.netBridgeZlib = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netZlibInIdx")) && json_is_integer(v)) g_settings.netZlibInIdx = (u8)json_integer_value(v);
+            if((v = json_object_get(root, "netZlibLevelIdx")) && json_is_integer(v)) g_settings.netZlibLevelIdx = (u8)json_integer_value(v);
+            json_decref(root);
+
+            settings_clamp(&g_settings);
+            settings_save();
+            app_i18n_apply(g_settings.lang);
+            web_log(c, TR(STR_WEB_LOG_SETTINGS_SAVED));
+
+            char resp[96];
+            snprintf(resp, sizeof(resp), "{\"ok\":true,\"lang\":\"%s\"}", ctr_i18n_active_code());
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", resp, strlen(resp), keepAlive)) keepAlive = false;
+        }
+    }
+
+    else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/mkdir") == 0) {
+        if(web_is_busy(c)) {
+            const char* b = "{\"ok\":false,\"error\":\"3DS busy\"}";
+            if(!send_r_ex(c, sock, 409, "Conflict", "application/json", b, strlen(b), keepAlive)) keepAlive = false;
+        } else {
+            char rawP[512], p[512]; get_qdec(url, "path", rawP, sizeof(rawP)); san_sd(rawP, p, sizeof(p));
+            FS_Archive arch = c->sdmcArch;
+            if(arch) {
+                u16 u16b[512]; FS_Path fsp; if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) FSUSER_CreateDirectory(arch, fsp, 0);
+                char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_MKDIR_FMT), p); web_log(c, lmsg);
+            }
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
+        }
     }
 
     else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/rename") == 0) {
-        char rawP[512], rawT[512], p[512], t[512];
-        get_qdec(url, "path", rawP, sizeof(rawP)); get_qdec(url, "to", rawT, sizeof(rawT));
-        san_sd(rawP, p, sizeof(p)); san_sd(rawT, t, sizeof(t));
-        FS_Archive arch = c->sdmcArch;
-        if(arch) {
-            u16 u1[512], u2[512]; FS_Path f1, f2;
-            if(R_SUCCEEDED(make_u16(&f1, u1, 512, p)) && R_SUCCEEDED(make_u16(&f2, u2, 512, t))) {
-                if(R_FAILED(FSUSER_RenameFile(arch, f1, arch, f2))) FSUSER_RenameDirectory(arch, f1, arch, f2);
+        if(web_is_busy(c)) {
+            const char* b = "{\"ok\":false,\"error\":\"3DS busy\"}";
+            if(!send_r_ex(c, sock, 409, "Conflict", "application/json", b, strlen(b), keepAlive)) keepAlive = false;
+        } else {
+            char rawP[512], rawT[512], p[512], t[512];
+            get_qdec(url, "path", rawP, sizeof(rawP)); get_qdec(url, "to", rawT, sizeof(rawT));
+            san_sd(rawP, p, sizeof(p)); san_sd(rawT, t, sizeof(t));
+            FS_Archive arch = c->sdmcArch;
+            if(arch) {
+                u16 u1[512], u2[512]; FS_Path f1, f2;
+                if(R_SUCCEEDED(make_u16(&f1, u1, 512, p)) && R_SUCCEEDED(make_u16(&f2, u2, 512, t))) {
+                    if(R_FAILED(FSUSER_RenameFile(arch, f1, arch, f2))) FSUSER_RenameDirectory(arch, f1, arch, f2);
+                }
+                char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_RENAME_FMT), t); web_log(c, lmsg);
             }
-            char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_RENAME_FMT), t); web_log(c, lmsg);
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
         }
-        if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
     }
 
     else if(strcmp(method, "DELETE") == 0 && strcmp(path, "/api/file") == 0) {
-        char rawP[512], p[512]; get_qdec(url, "path", rawP, sizeof(rawP)); san_sd(rawP, p, sizeof(p));
-        if(strcmp(p, "/") != 0) {
-            FS_Archive arch = c->sdmcArch;
-            if(arch) {
-                u16 u16b[512]; FS_Path fsp;
-                if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) {
-                    if(R_FAILED(FSUSER_DeleteFile(arch, fsp))) FSUSER_DeleteDirectoryRecursively(arch, fsp);
+        if(web_is_busy(c)) {
+            const char* b = "{\"ok\":false,\"error\":\"3DS busy\"}";
+            if(!send_r_ex(c, sock, 409, "Conflict", "application/json", b, strlen(b), keepAlive)) keepAlive = false;
+        } else {
+            char rawP[512], p[512]; get_qdec(url, "path", rawP, sizeof(rawP)); san_sd(rawP, p, sizeof(p));
+            if(strcmp(p, "/") != 0) {
+                FS_Archive arch = c->sdmcArch;
+                if(arch) {
+                    u16 u16b[512]; FS_Path fsp;
+                    if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) {
+                        if(R_FAILED(FSUSER_DeleteFile(arch, fsp))) FSUSER_DeleteDirectoryRecursively(arch, fsp);
+                    }
+                    char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_DEL_FMT), p); web_log(c, lmsg);
                 }
-                char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_DEL_FMT), p); web_log(c, lmsg);
             }
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
         }
-        if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
     }
 
     else {
@@ -646,6 +977,7 @@ static void web_draw_qr_bottom(const qr_code* qr, bool qrReady, const char* urlS
 void web_srv_run(const char* ipStr) {
     web_ctx_t* c = (web_ctx_t*)calloc(1, sizeof(web_ctx_t)); if(!c) return;
     net_log_init(&c->log);
+    LightLock_Init(&c->opLock);
     c->running = true; c->tcpSock = -1;
     snprintf(c->ipStr, sizeof(c->ipStr), "%s", ipStr);
     snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_WEB_WAIT));
@@ -715,8 +1047,10 @@ void web_srv_run(const char* ipStr) {
     }
     lcd_power_wake();
     c->running = false;
+    c->cancelTransfer = true;
     if(c->tcpSock >= 0) { sock_close_gentle(c->tcpSock); c->tcpSock = -1; }
     if(c->worker) { threadJoin(c->worker, U64_MAX); threadFree(c->worker); }
+    if(c->installThread) { threadJoin(c->installThread, U64_MAX); threadFree(c->installThread); }
     if(c->sdmcArch) FSUSER_CloseArchive(c->sdmcArch);
     free(c);
 }
