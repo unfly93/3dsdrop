@@ -12,6 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/stat.h>
 
 #define UPD_API_URL     "https://api.github.com/repos/unfly93/3dsdrop/releases/latest"
 #define UPD_USER_AGENT  "3DSDrop/" APP_VERSION
@@ -368,6 +369,8 @@ void self_update_run_ui(void) {
             upd_wait_close();
             return;
         }
+        mkdir("sdmc:/3ds", 0777);
+        mkdir("sdmc:/3ds/3dsdrop", 0777);
         snprintf(partPath, sizeof(partPath), "%s.part", s_execPath);
         st.fp = fopen(partPath, "wb");
         if(!st.fp) {
@@ -396,6 +399,7 @@ void self_update_run_ui(void) {
         curl_easy_setopt(dl, CURLOPT_URL, dlUrl);
         curl_easy_setopt(dl, CURLOPT_USERAGENT, UPD_USER_AGENT);
         curl_easy_setopt(dl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(dl, CURLOPT_FAILONERROR, 1L);
         curl_easy_setopt(dl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(dl, CURLOPT_SSL_VERIFYHOST, 0L);
         curl_easy_setopt(dl, CURLOPT_CONNECTTIMEOUT, 10L);

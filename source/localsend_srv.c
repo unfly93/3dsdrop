@@ -34,7 +34,7 @@
 #define LS_DIRS_FILE "sdmc:/3ds/localsend3ds_dirs.txt"
 #define LS_MAX_DIRS 16
 
-typedef struct { char id[64], name[256], token[32]; u64 size; bool isText; char preview[512]; } ls_file_t;
+typedef struct { char id[64], name[256], token[32]; u64 size; bool isText; bool textHandled; char preview[512]; } ls_file_t;
 typedef struct {
     volatile bool running; volatile bool cancelTransfer; volatile bool ciaInstallMode; Thread worker; int tcpSock, udpSock;
     ls_file_t files[LS_MAX_FILES]; int fileCount;
@@ -47,7 +47,6 @@ typedef struct {
     volatile bool hasPendingUrl;
     char pullUrl[512];
     volatile bool pullRequested;
-    char lastText[512];
     te_telemetry_t tele;
 } ls_ctx_t;
 
@@ -71,14 +70,18 @@ static bool ls_extract_cia_url(const char* text, char* outUrl, size_t outSz) {
         }
         outUrl[i] = '\0';
 
-        /* Check if path portion ends with .cia */
+        /* Check if path portion (before ? or #) ends with .cia */
         const char* end = outUrl + i;
         const char* qm = strchr(outUrl, '?');
         const char* hs = strchr(outUrl, '#');
         if(qm && qm < end) end = qm;
         if(hs && hs < end) end = hs;
         size_t pathLen = (size_t)(end - outUrl);
-        if(pathLen > 11 && cia_ends_with_ext((const char*)(end - 4))) {
+        if(pathLen > 11 &&
+           end[-4] == '.' &&
+           (end[-3] == 'c' || end[-3] == 'C') &&
+           (end[-2] == 'i' || end[-2] == 'I') &&
+           (end[-1] == 'a' || end[-1] == 'A')) {
             return true;
         }
         p = q;
@@ -95,13 +98,6 @@ static void ls_on_text_message(ls_ctx_t* c, const char* txt) {
         clean[j++] = (ch == '\r' || ch == '\n') ? ' ' : ch;
     }
     clean[j] = '\0';
-
-    bool dup = false;
-    LightLock_Lock(&c->msgLock);
-    if(strcmp(c->lastText, clean) == 0) dup = true;
-    else snprintf(c->lastText, sizeof(c->lastText), "%s", clean);
-    LightLock_Unlock(&c->msgLock);
-    if(dup) return;
 
     char lmsg[88];
     snprintf(lmsg, sizeof(lmsg), TR(STR_LS_LOG_TEXT_FMT), clean);
@@ -279,6 +275,7 @@ static void ls_pull_url_cia(ls_ctx_t* c, const char* url) {
     if(curl) {
         curl_easy_setopt(curl, CURLOPT_URL, url);
         curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+        curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYPEER, 0L);
         curl_easy_setopt(curl, CURLOPT_SSL_VERIFYHOST, 0L);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
@@ -431,7 +428,10 @@ static void handle_client(ls_ctx_t* c, int sock) {
             f->size = (u64)json_integer_value(json_object_get(val, "size"));
             f->isText = (ft && (strncasecmp(ft, "text/", 5) == 0 || strcasecmp(ft, "text") == 0));
             if(pv && pv[0]) snprintf(f->preview, sizeof(f->preview), "%s", pv);
-            if(f->isText && f->preview[0]) ls_on_text_message(c, f->preview);
+            if(f->isText && f->preview[0]) {
+                ls_on_text_message(c, f->preview);
+                f->textHandled = true;
+            }
             snprintf(f->token, sizeof(f->token), "tok-%d", c->fileCount);
             json_object_set_new(respFiles, f->id, json_string(f->token));
             c->fileCount++;
@@ -459,7 +459,9 @@ static void handle_client(ls_ctx_t* c, int sock) {
                 else break;
             }
             tbuf[tlen] = '\0';
-            if(tlen > 0) ls_on_text_message(c, tbuf);
+            if(tlen > 0 && !(target->textHandled && strcmp(target->preview, tbuf) == 0)) {
+                ls_on_text_message(c, tbuf);
+            }
             if(c->batchPending > 0) c->batchPending--;
             c->batchLastMs = osGetTime();
             send_resp(sock, 200, "OK", "text/plain", "");

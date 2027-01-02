@@ -287,7 +287,9 @@ static Result make_u16(FS_Path* fsp, u16* buf, size_t cap, const char* utf8) {
 static void web_remote_install_fn(void* arg) {
     web_ctx_t* c = (web_ctx_t*)arg;
     char path[512];
+    LightLock_Lock(&c->opLock);
     snprintf(path, sizeof(path), "%s", c->remoteInstallPath);
+    LightLock_Unlock(&c->opLock);
     const char* base = strrchr(path, '/');
     base = (base && base[1]) ? (base + 1) : path;
 
@@ -296,6 +298,7 @@ static void web_remote_install_fn(void* arg) {
     FS_Archive arch = 0;
     Handle fh = 0, amh = 0;
     u64 fsz = 0, tid = 0, off = 0;
+    c->startMs = 0;
 
     u32 blkSz = 256 * 1024;
     u8* buf = (u8*)memalign(0x1000, blkSz);
@@ -612,7 +615,7 @@ static void handle_web(web_ctx_t* c, int sock) {
                     web_mime_for_path(p), (unsigned long long)fsz,
                     keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n" : "Connection: close\r\n");
                 u64 off = 0;
-                if(hn > 0 && sock_send_all(sock, rh, (size_t)hn, &c->running, &c->cancelTransfer)) {
+                if(hn > 0 && sock_send_all(sock, rh, (size_t)hn, &c->running, NULL)) {
                     u32 dbCap = 256 * 1024;
                     u8* db = (u8*)memalign(0x1000, dbCap);
                     if(!db) { dbCap = 128 * 1024; db = (u8*)memalign(0x1000, dbCap); }
@@ -621,7 +624,7 @@ static void handle_web(web_ctx_t* c, int sock) {
                         while(off < fsz && c->running) {
                             u32 w = (fsz - off > dbCap) ? dbCap : (u32)(fsz - off), g = 0;
                             if(R_FAILED(FSFILE_Read(fh, &g, off, db, w)) || !g) break;
-                            if(!sock_send_all(sock, db, g, &c->running, &c->cancelTransfer)) break;
+                            if(!sock_send_all(sock, db, g, &c->running, NULL)) break;
                             off += g;
                         }
                         free(db);
@@ -805,6 +808,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             break;
         }
         size_t want = (contentLen > 4095) ? 4095 : (size_t)contentLen;
+        if(contentLen > 4095) keepAlive = false;
         char jbuf[4096];
         size_t got = 0;
         if(preLen > 0) {
@@ -817,6 +821,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             if(r > 0) got += (size_t)r;
             else break;
         }
+        if(got < want) keepAlive = false;
         jbuf[got] = '\0';
         json_error_t jerr;
         json_t* root = json_loads(jbuf, 0, &jerr);

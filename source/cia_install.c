@@ -80,7 +80,7 @@ static Result fs_add_seed(u64 tid, const u8 seed[16]) {
     cb[0] = 0x087A0180; cb[1] = (u32)(tid & 0xFFFFFFFF); cb[2] = (u32)(tid >> 32);
     memcpy(&cb[3], seed, 16);
     Result ret = svcSendSyncRequest(*fsGetSessionHandle());
-    return R_FAILED(ret) ? ret : cb[1];
+    return R_FAILED(ret) ? ret : (Result)cb[1];
 }
 
 typedef struct __attribute__((packed)) {
