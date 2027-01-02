@@ -2,6 +2,7 @@
 #include "app_i18n.h"
 #include "cia_install.h"
 #include "ctr_err.h"
+#include "ctr_transfer_cia.h"
 #include "dir_picker.h"
 #include "font12.h"
 #include "lcd_power.h"
@@ -163,9 +164,13 @@ static bool cb_scan(cb_ctx_t* c, int keepCur) { return R_SUCCEEDED(cb_scan_ex(c,
 #define SYSCLOCK_ARM11 268111856ULL
 #endif
 
-static const char* const s_cbBlkNames[CFG_LBLK_COUNT] = {
-    "128K", "256K", "512K", "1M", "2M"
-};
+static const char* cb_blk_name(u32 blkBytes) {
+    if(blkBytes >= 2u * 1024u * 1024u) return "2M";
+    if(blkBytes >= 1024u * 1024u)      return "1M";
+    if(blkBytes >= 512u * 1024u)       return "512K";
+    if(blkBytes >= 256u * 1024u)       return "256K";
+    return "128K";
+}
 
 static void cb_apply_arch_prio(FS_Archive arch) {
     if(!arch) return;
@@ -184,82 +189,6 @@ static u32 cb_calc_cfg_buf_bytes(void) {
         cnt = 1 + g_cfgPrefetchSlots[slotIdx];
     }
     return blkSz * cnt;
-}
-
-typedef struct {
-    Handle fh;
-    u8* bufs[5];
-    u32 slotLen[5];
-    int ringCap;
-    int head;
-    int tail;
-    int filled;
-    int inUse;
-    u32 blkSz;
-    u64 fsz;
-    u64 nextOff;
-    bool eof;
-    bool stop;
-    bool readFailed;
-    Result readRes;
-    u64 sdReadTicks;
-    LightLock lock;
-    CondVar canProd;
-    CondVar canCons;
-} cb_pf_ring_t;
-
-static void cb_pf_worker(void* arg) {
-    cb_pf_ring_t* pf = (cb_pf_ring_t*)arg;
-    while(true) {
-        LightLock_Lock(&pf->lock);
-        while(!pf->stop && !pf->eof && pf->inUse >= pf->ringCap) {
-            CondVar_Wait(&pf->canProd, &pf->lock);
-        }
-        if(pf->stop || pf->eof) {
-            LightLock_Unlock(&pf->lock);
-            break;
-        }
-        int slot = pf->tail;
-        u64 roff = pf->nextOff;
-        u32 want = ((pf->fsz - roff) < pf->blkSz) ? (u32)(pf->fsz - roff) : pf->blkSz;
-        LightLock_Unlock(&pf->lock);
-
-        u64 tk0 = svcGetSystemTick();
-        u32 got = 0;
-        Result rr = FSFILE_Read(pf->fh, &got, roff, pf->bufs[slot], want);
-        u64 tk1 = svcGetSystemTick();
-
-        LightLock_Lock(&pf->lock);
-        pf->sdReadTicks += (tk1 - tk0);
-        if(R_FAILED(rr) || got == 0) {
-            pf->readFailed = true;
-            pf->readRes = rr;
-            pf->eof = true;
-        } else {
-            pf->slotLen[slot] = got;
-            pf->tail = (pf->tail + 1) % pf->ringCap;
-            pf->filled++;
-            pf->inUse++;
-            pf->nextOff += got;
-            if(pf->nextOff >= pf->fsz) pf->eof = true;
-        }
-        CondVar_Signal(&pf->canCons);
-        LightLock_Unlock(&pf->lock);
-    }
-}
-
-static void cb_stop_pf_ring(Thread* th, cb_pf_ring_t* pf, bool* active) {
-    if(*active && *th) {
-        LightLock_Lock(&pf->lock);
-        pf->stop = true;
-        CondVar_Broadcast(&pf->canProd);
-        CondVar_Broadcast(&pf->canCons);
-        LightLock_Unlock(&pf->lock);
-        threadJoin(*th, U64_MAX);
-        threadFree(*th);
-    }
-    *th = NULL;
-    *active = false;
 }
 
 static void cb_draw_install_ui(
@@ -338,313 +267,232 @@ static void cb_draw_install_ui(
     ui_frame_end();
 }
 
-static bool cb_alloc_buffers(u8* bufs[5], u32 blkSz, int count) {
-    for(int i = 0; i < 5; i++) bufs[i] = NULL;
-    for(int i = 0; i < count; i++) {
-        bufs[i] = (u8*)memalign(0x1000, blkSz);
-        if(!bufs[i]) {
-            for(int j = 0; j < i; j++) { free(bufs[j]); bufs[j] = NULL; }
+typedef struct {
+    const char* name;
+    bool        delAfter;
+    int         batchCur;
+    int         batchTot;
+    u32         refMs;
+    bool        perfDebug;
+    int         reqBufCnt;
+    char        modeTag[64];
+    fb_report_t rep;
+    bool        started;
+    u64         t0;
+    u64         lastDraw;
+    u64         drawTicks;
+} cb_inst_ui_ctx_t;
+
+static void cb_build_degrade_and_tag(cb_inst_ui_ctx_t* u, const CtrLocalInstallProgress* prog) {
+    fb_report_reset(&u->rep);
+    const CtrTransferDegrade* deg = &prog->degrade;
+    if(deg->flags & CTR_TR_DEG_OLD3DS_NO_CORE2) {
+        fb_report_add(&u->rep, "%s", TR(STR_CB_DEG_OLD3DS));
+    }
+    if(deg->flags & CTR_TR_DEG_BLOCK_REDUCED) {
+        if(u->reqBufCnt >= 2) {
+            fb_report_add(&u->rep, TR(STR_CB_DEG_BUFM_FMT),
+                cb_blk_name(deg->req_block_size), u->reqBufCnt, cb_blk_name(deg->actual_block_size));
+        } else {
+            fb_report_add(&u->rep, TR(STR_CB_DEG_BUFS_FMT),
+                cb_blk_name(deg->req_block_size), cb_blk_name(deg->actual_block_size));
+        }
+    } else if(deg->flags & CTR_TR_DEG_PREFETCH_SLOTS) {
+        fb_report_add(&u->rep, TR(STR_CB_DEG_PF_SLOT_FMT),
+            (int)deg->req_slots, (int)deg->actual_slots);
+    } else if(deg->flags & CTR_TR_DEG_MULTI_TO_SINGLE) {
+        fb_report_add(&u->rep, "%s", TR(STR_CB_DEG_MULTI_TO_SINGLE));
+    }
+    if(deg->flags & CTR_TR_DEG_PREFETCH_PRIO) {
+        fb_report_add(&u->rep, "%s", TR(STR_CB_DEG_PF_PRIO));
+    }
+    if(deg->flags & CTR_TR_DEG_PREFETCH_FAIL) {
+        fb_report_add(&u->rep, "%s", TR(STR_CB_DEG_PF_FAIL));
+    }
+
+    char pfTag[24];
+    if(prog->prefetch_active) {
+        snprintf(pfTag, sizeof(pfTag), TR(STR_CB_TAG_CORE2_FMT), (int)(prog->actual_buf_count - 1u));
+    } else {
+        snprintf(pfTag, sizeof(pfTag), "%s",
+                 prog->actual_buf_count >= 2u ? TR(STR_CB_TAG_DBL_SYNC) : TR(STR_CB_TAG_SGL_SYNC));
+    }
+    snprintf(u->modeTag, sizeof(u->modeTag), "%s%s%s%s",
+        cb_blk_name(prog->actual_block_size), pfTag,
+        u->refMs == 0 ? TR(STR_CB_TAG_NOREF) : "",
+        u->perfDebug ? " DBG" : "");
+}
+
+static bool cb_install_progress_cb(const CtrLocalInstallProgress* prog, void* ctx) {
+    cb_inst_ui_ctx_t* u = (cb_inst_ui_ctx_t*)ctx;
+    if(!u || !prog) return true;
+
+    if(prog->stage == CTR_LOCAL_STAGE_INSTALLING) {
+        if(!u->started) {
+            u->started = true;
+            u->t0 = osGetTime();
+            u->lastDraw = u->t0;
+            cb_build_degrade_and_tag(u, prog);
+            u64 dk0 = svcGetSystemTick();
+            cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), u->name, u->delAfter, u->modeTag,
+                prog->bytes_done, prog->bytes_total, u->t0, u->t0,
+                prog->alloc_bytes, &u->rep, u->perfDebug,
+                prog->sd_read_ticks, prog->am_write_ticks, prog->wait_pf_ticks, u->drawTicks,
+                prog->block_count, u->batchCur, u->batchTot);
+            u->drawTicks += (svcGetSystemTick() - dk0);
+            return true;
+        }
+
+        if(!aptMainLoop()) return false;
+        hidScanInput();
+        u32 kd = hidKeysDown(), kh = hidKeysHeld();
+        if(lcd_power_handle_wake(kd, kh)) {
+            u->lastDraw = 0;
+        } else if(kd & KEY_L) {
+            lcd_power_toggle();
+            if(!lcd_power_is_off()) u->lastDraw = 0;
+        } else if((kd | kh) & KEY_B) {
             return false;
         }
+
+        u64 now = osGetTime();
+        if(!lcd_power_is_off() && ((u->refMs > 0 && (now - u->lastDraw >= u->refMs)) || u->lastDraw == 0)) {
+            u->lastDraw = now;
+            u64 dk0 = svcGetSystemTick();
+            cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), u->name, u->delAfter, u->modeTag,
+                prog->bytes_done, prog->bytes_total, u->t0, now,
+                prog->alloc_bytes, &u->rep, u->perfDebug,
+                prog->sd_read_ticks, prog->am_write_ticks, prog->wait_pf_ticks, u->drawTicks,
+                prog->block_count, u->batchCur, u->batchTot);
+            u->drawTicks += (svcGetSystemTick() - dk0);
+        }
+        return true;
+    }
+
+    if(u->started && (prog->stage == CTR_LOCAL_STAGE_FINISHING ||
+                      prog->stage == CTR_LOCAL_STAGE_CANCELED ||
+                      prog->stage == CTR_LOCAL_STAGE_FAILED)) {
+        const char* st = (prog->stage == CTR_LOCAL_STAGE_FINISHING)
+                             ? TR(STR_CB_STAGE_FINISHING)
+                             : ((prog->stage == CTR_LOCAL_STAGE_CANCELED)
+                                    ? TR(STR_CB_STAGE_CANCELED)
+                                    : TR(STR_CB_STAGE_FAILED));
+        u64 now = osGetTime();
+        u64 dk0 = svcGetSystemTick();
+        cb_draw_install_ui(st, u->name, u->delAfter, u->modeTag,
+            prog->bytes_done, prog->bytes_total, u->t0, now,
+            prog->alloc_bytes, &u->rep, u->perfDebug,
+            prog->sd_read_ticks, prog->am_write_ticks, prog->wait_pf_ticks, u->drawTicks,
+            prog->block_count, u->batchCur, u->batchTot);
+        u->drawTicks += (svcGetSystemTick() - dk0);
     }
     return true;
 }
 
 static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, bool delAfter,
                            int batchCur, int batchTot, bool* outCanceled, char* err, size_t errSz) {
-    u16 u16b[512]; FS_Path fsp; Handle fh = 0, amh = 0; u64 fsz = 0, tid = 0, off = 0;
-    u32 prevFsPrio = 0; bool restFsPrio = false;
-    s32 origThPrio = 0x30; bool restThPrio = false;
-    bool ok = false, canceled = false;
-    bool isN3ds = false; APT_CheckNew3DS(&isN3ds);
-
-    fb_report_t rep;
-    fb_report_reset(&rep);
-
-    /* 读取当前本地块配置 */
-    int reqBlkIdx = (g_settings.localBlkIdx < CFG_LBLK_COUNT) ? g_settings.localBlkIdx : CFG_LBLK_1M;
-    bool reqDbl = (g_settings.localDblBuf != 0);
+    int reqBlkIdx    = (g_settings.localBlkIdx < CFG_LBLK_COUNT) ? g_settings.localBlkIdx : CFG_LBLK_1M;
     int reqPfSlotIdx = (g_settings.localPrefetchSlots < CFG_PF_SLOT_COUNT) ? g_settings.localPrefetchSlots : CFG_PF_SLOT_1;
-    int reqPfSlots = (int)g_cfgPrefetchSlots[reqPfSlotIdx];
+    int fsPrioIdx    = (g_settings.localFsPrioIdx < CFG_FS_PRIO_COUNT) ? g_settings.localFsPrioIdx : 0;
+    int refIdx       = (g_settings.localRefreshIdx < CFG_REF_COUNT) ? g_settings.localRefreshIdx : CFG_REF_1S;
+
+    bool isN3ds = false;
+    APT_CheckNew3DS(&isN3ds);
     bool reqPrefetch = (g_settings.localPrefetch == CFG_PF_CORE2);
-    bool canPrefetch = reqPrefetch && isN3ds;
-    if(reqPrefetch && !isN3ds) fb_report_add(&rep, "%s", TR(STR_CB_DEG_OLD3DS));
-    int reqBufCnt = (reqDbl && canPrefetch) ? (1 + reqPfSlots) : 1;
-    int fsPrioIdx = (g_settings.localFsPrioIdx < CFG_FS_PRIO_COUNT) ? g_settings.localFsPrioIdx : 0;
-    /* 线程优先级固定默认 0x18 */
-    int refIdx = (g_settings.localRefreshIdx < CFG_REF_COUNT) ? g_settings.localRefreshIdx : CFG_REF_1S;
-    u32 refMs = g_cfgRefreshMs[refIdx];
-    bool perfDebug = (g_settings.localPerfDebug != 0);
+    int reqBufCnt = (g_settings.localDblBuf && reqPrefetch && isN3ds)
+                        ? (int)(1u + g_cfgPrefetchSlots[reqPfSlotIdx])
+                        : 1;
 
-    /* 无阻塞逐级回落分配：先降预读槽位 -> 退单缓冲 -> 按 2M->1M->512K->256K->128K 降块 */
-    u8* bufs[5] = { NULL, NULL, NULL, NULL, NULL };
-    int actualBlkIdx = reqBlkIdx;
-    int actualBufCnt = reqBufCnt;
-    bool allocated = false;
+    CtrLocalInstallConfig cfg;
+    ctr_local_install_config_default(&cfg);
+    cfg.block_size           = g_cfgLocalBlkBytes[reqBlkIdx];
+    cfg.double_buffer        = (g_settings.localDblBuf != 0);
+    cfg.prefetch_slots       = g_cfgPrefetchSlots[reqPfSlotIdx];
+    cfg.use_core2_prefetch   = reqPrefetch;
+    cfg.fs_priority          = (fsPrioIdx != CFG_FS_PRIO_DEFAULT) ? g_cfgFsPrioVals[fsPrioIdx] : 0;
+    cfg.main_thread_prio     = 0x18;
+    cfg.disable_sleep        = true;
+    cfg.delete_after_install = delAfter;
+    cfg.seed_http_cb         = g_settings.onlineSeedFetch ? cia_seed_http_cb : NULL;
+    cfg.seed_http_ctx        = NULL;
 
-    if(cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[reqBlkIdx], reqBufCnt)) {
-        allocated = true;
-    } else {
-        for(int cnt = reqBufCnt - 1; cnt >= 1; cnt--) {
-            if(cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[reqBlkIdx], cnt)) {
-                actualBufCnt = cnt;
-                allocated = true;
-                if(cnt >= 2) fb_report_add(&rep, TR(STR_CB_DEG_PF_SLOT_FMT), reqBufCnt - 1, cnt - 1);
-                else fb_report_add(&rep, "%s", TR(STR_CB_DEG_MULTI_TO_SINGLE));
-                break;
-            }
-        }
-        if(!allocated) {
-            actualBufCnt = 1;
-            for(int idx = reqBlkIdx - 1; idx >= CFG_LBLK_128K; idx--) {
-                if(cb_alloc_buffers(bufs, g_cfgLocalBlkBytes[idx], 1)) {
-                    actualBlkIdx = idx;
-                    allocated = true;
-                    break;
-                }
-            }
-            if(allocated) {
-                if(reqBufCnt >= 2) {
-                    fb_report_add(&rep, TR(STR_CB_DEG_BUFM_FMT),
-                        s_cbBlkNames[reqBlkIdx], reqBufCnt, s_cbBlkNames[actualBlkIdx]);
-                } else {
-                    fb_report_add(&rep, TR(STR_CB_DEG_BUFS_FMT),
-                        s_cbBlkNames[reqBlkIdx], s_cbBlkNames[actualBlkIdx]);
-                }
-            }
-        }
-    }
-
-    if(!allocated) {
-        snprintf(err, errSz, "%s", TR(STR_CB_ERR_OOM_128K));
-        cb_log(c, TR(STR_CB_LOG_OOM_128K));
-        sound_play_err();
-        return false;
-    }
-
-    u32 blkSz = g_cfgLocalBlkBytes[actualBlkIdx];
-    u32 allocBytes = blkSz * (u32)actualBufCnt;
-
-    /* 预读线程判定：Old 3DS 无核 2 强制退回同步 */
-    bool usePfThread = (canPrefetch && actualBufCnt >= 2);
-
-    /* 安装期间禁止休眠 + 应用共享 FS 优先级与线程优先级 */
-    aptSetSleepAllowed(false);
     cb_apply_arch_prio(c->arch);
-    if(fsPrioIdx != CFG_FS_PRIO_DEFAULT) {
-        s32 pval = g_cfgFsPrioVals[fsPrioIdx];
-        if(R_SUCCEEDED(FSUSER_GetPriority(&prevFsPrio)) && R_SUCCEEDED(FSUSER_SetPriority((u32)pval))) {
-            restFsPrio = true;
+
+    cb_inst_ui_ctx_t uctx;
+    memset(&uctx, 0, sizeof(uctx));
+    uctx.name      = name;
+    uctx.delAfter  = delAfter;
+    uctx.batchCur  = batchCur;
+    uctx.batchTot  = batchTot;
+    uctx.refMs     = g_cfgRefreshMs[refIdx];
+    uctx.perfDebug = (g_settings.localPerfDebug != 0);
+    uctx.reqBufCnt = reqBufCnt;
+
+    CtrLocalInstallProgress finalProg;
+    bool ok = ctr_cia_install_local(c->arch, fullPath, &cfg,
+                                    cb_install_progress_cb, &uctx, &finalProg);
+    bool canceled = (finalProg.stage == CTR_LOCAL_STAGE_CANCELED);
+
+    if(!ok && err && errSz > 0) {
+        switch(finalProg.err) {
+            case CTR_TR_ERR_CANCELED:
+                snprintf(err, errSz, "%s", TR(STR_CB_ERR_CANCELED));
+                break;
+            case CTR_TR_ERR_OOM:
+                snprintf(err, errSz, "%s", TR(STR_CB_ERR_OOM_128K));
+                cb_log(c, TR(STR_CB_LOG_OOM_128K));
+                break;
+            case CTR_TR_ERR_OPEN:
+                snprintf(err, errSz, "%s", TR(STR_CB_ERR_OPEN));
+                break;
+            case CTR_TR_ERR_BAD_CIA_HDR:
+                snprintf(err, errSz, "Invalid CIA hdr (%ld)", (long)finalProg.ctr_res);
+                break;
+            case CTR_TR_ERR_NO_SPACE:
+                (void)ctr_check_sd_space(finalProg.bytes_total, err, errSz);
+                break;
+            case CTR_TR_ERR_AM_START:
+                ctr_err_format(finalProg.ctr_res, "AM_Start", err, errSz);
+                break;
+            case CTR_TR_ERR_AM_FINISH:
+                ctr_err_format(finalProg.ctr_res, "AM_Finish", err, errSz);
+                break;
+            case CTR_TR_ERR_WRITE:
+                ctr_err_format(finalProg.ctr_res, TR(STR_ERR_WRITE_PREFIX), err, errSz);
+                break;
+            case CTR_TR_ERR_PREFETCH:
+                ctr_err_format(finalProg.ctr_res, TR(STR_ERR_PF_PREFIX), err, errSz);
+                break;
+            case CTR_TR_ERR_READ:
+                ctr_err_format(finalProg.ctr_res,
+                    (finalProg.block_count == 0u) ? TR(STR_ERR_FIRST_READ_PREFIX) : TR(STR_ERR_READ_PREFIX),
+                    err, errSz);
+                break;
+            default:
+                ctr_err_format(finalProg.ctr_res, ctr_transfer_error_name(finalProg.err), err, errSz);
+                break;
         }
     }
-    s32 targetThPrio = 0x18;
-    if(R_SUCCEEDED(svcGetThreadPriority(&origThPrio, CUR_THREAD_HANDLE)) && origThPrio != targetThPrio) {
-        if(R_SUCCEEDED(svcSetThreadPriority(CUR_THREAD_HANDLE, targetThPrio))) restThPrio = true;
+
+    if(uctx.started) {
+        if(fb_report_has(&uctx.rep)) {
+            char rmsg[120];
+            snprintf(rmsg, sizeof(rmsg), TR(STR_LOG_DEGRADE_FMT), fb_report_text(&uctx.rep));
+            cb_log(c, rmsg);
+        }
+        if(uctx.perfDebug) {
+            u64 totalMs = osGetTime() - uctx.t0;
+            char pmsg[120];
+            snprintf(pmsg, sizeof(pmsg), TR(STR_CB_LOG_PERF_FMT),
+                totalMs / 1000.0,
+                ctr_transfer_ticks_to_sec(finalProg.sd_read_ticks),
+                ctr_transfer_ticks_to_sec(finalProg.am_write_ticks),
+                ctr_transfer_ticks_to_sec(finalProg.wait_pf_ticks),
+                ctr_transfer_ticks_to_sec(uctx.drawTicks));
+            cb_log(c, pmsg);
+        }
     }
 
-    /* 滴答与耗时统计 */
-    u64 t0 = osGetTime(), lastDraw = 0;
-    u64 syncReadTicks = 0, amWriteTicks = 0, waitPfTicks = 0, drawTicks = 0;
-    u32 blkCnt = 0;
-
-    cb_pf_ring_t pf;
-    memset(&pf, 0, sizeof(pf));
-    Thread pfTh = NULL;
-    bool pfActive = false;
-
-    char modeTag[64];
-    if(R_SUCCEEDED(cb_make_u16_path(&fsp, u16b, 512, fullPath)) &&
-       R_SUCCEEDED(FSUSER_OpenFile(&fh, c->arch, fsp, FS_OPEN_READ, 0)) &&
-       R_SUCCEEDED(FSFILE_GetSize(fh, &fsz)) && fsz > 0) {
-        if(fsPrioIdx != CFG_FS_PRIO_DEFAULT) {
-            FSFILE_SetPriority(fh, (u32)g_cfgFsPrioVals[fsPrioIdx]);
-        }
-
-        u32 firstWant = (fsz < blkSz) ? (u32)fsz : blkSz;
-        u32 curGot = 0;
-        u64 rk0 = svcGetSystemTick();
-        Result rFirst = FSFILE_Read(fh, &curGot, 0, bufs[0], firstWant);
-        syncReadTicks += (svcGetSystemTick() - rk0);
-
-        if(R_SUCCEEDED(rFirst) && curGot > 0 &&
-           R_SUCCEEDED(cia_prepare_and_start_ex(bufs[0], curGot, fsz, &tid, &amh, err, errSz))) {
-            ok = true;
-            t0 = osGetTime();
-
-            /* 若还有后续数据且启用后台预读线程，启动常驻核 2 环形预读线程 */
-            if(usePfThread && curGot < fsz) {
-                pf.fh = fh;
-                for(int i = 0; i < actualBufCnt; i++) pf.bufs[i] = bufs[i];
-                pf.ringCap = actualBufCnt;
-                pf.head = 1 % actualBufCnt;
-                pf.tail = 1 % actualBufCnt;
-                pf.filled = 0;
-                pf.inUse = 1; /* bufs[0] 当前由主线程持有 */
-                pf.blkSz = blkSz;
-                pf.fsz = fsz;
-                pf.nextOff = curGot;
-                pf.eof = false;
-                pf.stop = false;
-                pf.readFailed = false;
-                pf.sdReadTicks = 0;
-                LightLock_Init(&pf.lock);
-                CondVar_Init(&pf.canProd);
-                CondVar_Init(&pf.canCons);
-
-                pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, 0x18, 2, false);
-                if(!pfTh) {
-                    pfTh = threadCreate(cb_pf_worker, &pf, 0x4000, 0x30, 2, false);
-                    if(pfTh) fb_report_add(&rep, "%s", TR(STR_CB_DEG_PF_PRIO));
-                }
-                if(pfTh) {
-                    pfActive = true;
-                } else {
-                    fb_report_add(&rep, "%s", TR(STR_CB_DEG_PF_FAIL));
-                }
-            }
-
-            char pfTag[24];
-            if(pfActive) snprintf(pfTag, sizeof(pfTag), TR(STR_CB_TAG_CORE2_FMT), actualBufCnt - 1);
-            else snprintf(pfTag, sizeof(pfTag), "%s", actualBufCnt >= 2 ? TR(STR_CB_TAG_DBL_SYNC) : TR(STR_CB_TAG_SGL_SYNC));
-            snprintf(modeTag, sizeof(modeTag), "%s%s%s%s",
-                s_cbBlkNames[actualBlkIdx], pfTag,
-                refMs == 0 ? TR(STR_CB_TAG_NOREF) : "",
-                perfDebug ? " DBG" : "");
-
-            /* 进入搬运循环前先画 1 帧，确保不刷新模式下也有清晰起始提示 */
-            {
-                u64 dk0 = svcGetSystemTick();
-                cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), name, delAfter, modeTag, 0, fsz, t0, t0,
-                    allocBytes, &rep, perfDebug, syncReadTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt,
-                    batchCur, batchTot);
-                drawTicks += (svcGetSystemTick() - dk0);
-                lastDraw = t0;
-            }
-
-            int curSlot = 0;
-            while(ok && off < fsz && aptMainLoop()) {
-                hidScanInput();
-                u32 kd = hidKeysDown(), kh = hidKeysHeld();
-                if(lcd_power_handle_wake(kd, kh)) {
-                    lastDraw = 0;
-                } else if(kd & KEY_L) {
-                    lcd_power_toggle();
-                    if(!lcd_power_is_off()) lastDraw = 0;
-                } else if((kd | kh) & KEY_B) {
-                    ok = false; canceled = true; snprintf(err, errSz, "%s", TR(STR_CB_ERR_CANCELED)); break;
-                }
-
-                u64 wk0 = svcGetSystemTick();
-                u32 wr = 0;
-                Result wRes = FSFILE_Write(amh, &wr, off, bufs[curSlot], curGot, 0);
-                amWriteTicks += (svcGetSystemTick() - wk0);
-                if(R_FAILED(wRes) || wr != curGot) {
-                    ok = false; ctr_err_format(wRes, TR(STR_ERR_WRITE_PREFIX), err, errSz); break;
-                }
-                off += wr;
-                blkCnt++;
-
-                u64 now = osGetTime();
-                if(!lcd_power_is_off() && ((refMs > 0 && (now - lastDraw >= refMs)) || lastDraw == 0)) {
-                    lastDraw = now;
-                    u64 totalSdTicks = syncReadTicks;
-                    if(pfActive) {
-                        LightLock_Lock(&pf.lock);
-                        totalSdTicks += pf.sdReadTicks;
-                        LightLock_Unlock(&pf.lock);
-                    }
-                    u64 dk0 = svcGetSystemTick();
-                    cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), name, delAfter, modeTag, off, fsz, t0, now,
-                        allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt,
-                        batchCur, batchTot);
-                    drawTicks += (svcGetSystemTick() - dk0);
-                }
-
-                if(off >= fsz) break;
-
-                if(pfActive) {
-                    u64 lk0 = svcGetSystemTick();
-                    LightLock_Lock(&pf.lock);
-                    /* 释放主线程刚写完的槽位，唤醒后台预读线程继续填槽 */
-                    pf.inUse--;
-                    CondVar_Signal(&pf.canProd);
-                    while(pf.filled == 0 && !pf.eof && !pf.readFailed) {
-                        CondVar_Wait(&pf.canCons, &pf.lock);
-                    }
-                    if(pf.filled > 0) {
-                        curSlot = pf.head;
-                        curGot = pf.slotLen[curSlot];
-                        pf.head = (pf.head + 1) % pf.ringCap;
-                        pf.filled--;
-                        /* inUse 保持不变：该槽位从队列转为主线程持有 */
-                    } else {
-                        ok = false;
-                        ctr_err_format(pf.readRes, TR(STR_ERR_PF_PREFIX), err, errSz);
-                    }
-                    LightLock_Unlock(&pf.lock);
-                    waitPfTicks += (svcGetSystemTick() - lk0);
-                } else {
-                    curSlot = (actualBufCnt >= 2) ? ((curSlot + 1) % actualBufCnt) : 0;
-                    u32 want = ((fsz - off) < blkSz) ? (u32)(fsz - off) : blkSz;
-                    u64 rk = svcGetSystemTick();
-                    Result rr = FSFILE_Read(fh, &curGot, off, bufs[curSlot], want);
-                    syncReadTicks += (svcGetSystemTick() - rk);
-                    if(R_FAILED(rr) || curGot == 0) {
-                        ok = false; ctr_err_format(rr, TR(STR_ERR_READ_PREFIX), err, errSz); break;
-                    }
-                }
-            }
-
-            cb_stop_pf_ring(&pfTh, &pf, &pfActive);
-
-            /* 结束 / 取消 / 报错时强制恢复刷新结果（尤其是“不刷新”档位） */
-            {
-                u64 now = osGetTime();
-                u64 totalSdTicks = syncReadTicks + pf.sdReadTicks;
-                const char* endStage = ok ? TR(STR_CB_STAGE_FINISHING) : (canceled ? TR(STR_CB_STAGE_CANCELED) : TR(STR_CB_STAGE_FAILED));
-                u64 dk0 = svcGetSystemTick();
-                cb_draw_install_ui(endStage, name, delAfter, modeTag, off, fsz, t0, now,
-                    allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt,
-                    batchCur, batchTot);
-                drawTicks += (svcGetSystemTick() - dk0);
-            }
-
-            if(ok) {
-                if(R_FAILED(cia_finish_and_seed(amh, tid, err, errSz))) ok = false;
-            } else {
-                AM_CancelCIAInstall(amh);
-            }
-
-            /* 记录浓缩降级报告与调试打点结果到下屏日志 */
-            if(fb_report_has(&rep)) {
-                char rmsg[120];
-                snprintf(rmsg, sizeof(rmsg), TR(STR_LOG_DEGRADE_FMT), fb_report_text(&rep));
-                cb_log(c, rmsg);
-            }
-            if(perfDebug) {
-                u64 totalMs = osGetTime() - t0;
-                double sdS   = (double)(syncReadTicks + pf.sdReadTicks) / (double)SYSCLOCK_ARM11;
-                double amS   = (double)amWriteTicks / (double)SYSCLOCK_ARM11;
-                double waitS = (double)waitPfTicks  / (double)SYSCLOCK_ARM11;
-                double drawS = (double)drawTicks    / (double)SYSCLOCK_ARM11;
-                char pmsg[120];
-                snprintf(pmsg, sizeof(pmsg), TR(STR_CB_LOG_PERF_FMT),
-                    totalMs / 1000.0, sdS, amS, waitS, drawS);
-                cb_log(c, pmsg);
-            }
-        } else if(!err[0]) {
-            ctr_err_format(rFirst, TR(STR_ERR_FIRST_READ_PREFIX), err, errSz);
-        }
-    } else {
-        snprintf(err, errSz, "%s", TR(STR_CB_ERR_OPEN));
-    }
-
-    if(fh) FSFILE_Close(fh);
-    if(restFsPrio) FSUSER_SetPriority(prevFsPrio);
-    if(restThPrio) svcSetThreadPriority(CUR_THREAD_HANDLE, origThPrio);
-    aptSetSleepAllowed(true);
-    for(int i = 0; i < 5; i++) { if(bufs[i]) free(bufs[i]); }
-    if(ok && delAfter) cb_del_file(c->arch, fullPath);
     if(ok) smdh_cache_invalidate(c->smdh, fullPath);
     if(outCanceled) *outCanceled = canceled;
     if(!ok || batchTot <= 1 || batchCur >= batchTot) lcd_power_wake();

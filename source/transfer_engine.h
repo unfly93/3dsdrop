@@ -1,13 +1,14 @@
 #ifndef TRANSFER_ENGINE_H
 #define TRANSFER_ENGINE_H
 
+#include "ctr_transfer_pipe.h"
 #include <3ds.h>
 #include <stdbool.h>
 #include <stddef.h>
 
 #define TE_BLOCK_SIZE    (256 * 1024)
 #define TE_SOCK_BUF_SIZE (32 * 1024)
-#define TE_MAX_SLOTS     32
+#define TE_MAX_SLOTS     CTR_PIPE_MAX_SLOTS
 #define TE_MIN_SLOTS     2
 
 typedef struct {
@@ -30,37 +31,14 @@ typedef struct {
 } te_telemetry_t;
 
 typedef struct {
-    te_telemetry_t* tele;
-    bool isCia;
-    u32 prevFsPrio;
-    bool restoreFsPrio;
-    u64 ciaTitleId;
-    Handle dstHandle;
-    FS_Archive sdmcArchive;
-    char finalSdPath[512];
-    char partSdPath[528];
-    bool usingPartFile;
-    u64 writeOffset;
-    char errDetail[160];
-
-    u32 blockSize;
-    u32 batchLimit;
-
-    LightLock lock;
-    CondVar notEmpty;
-    CondVar notFull;
-    u8* storage;
-    u32 slotCount;
-    u32 slotSizes[TE_MAX_SLOTS];
-    u32 readIdx;
-    u32 writeIdx;
-    u32 queued;
-    u32 inUse;
-    Thread writerThread;
-    bool asyncEnabled;
-    bool producerDone;
-    bool abort;
-    bool failed;
+    te_telemetry_t*  tele;
+    bool             isCia;
+    u64              ciaTitleId;
+    Handle           ciaHandle;
+    CtrSdFileSink    sdSink;
+    CtrWritePipe     pipe;
+    CtrPipeTelemetry pipeTele;
+    u32              blockSize;
 } te_session_t;
 
 u32  te_get_sock_buf_size(void);

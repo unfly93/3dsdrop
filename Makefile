@@ -22,6 +22,12 @@ CTR_FONT12_DIR        := third_party/ctr-font12
 CTR_FONT12_ENABLE_GPU := 1
 include $(CTR_FONT12_DIR)/ctr_font12.mk
 
+CTR_TRANSFER_DIR         := third_party/ctr-transfer
+CTR_TRANSFER_ENABLE_PIPE := 1
+CTR_TRANSFER_ENABLE_CIA  := 1
+CTR_TRANSFER_ENABLE_NET  := 1
+include $(CTR_TRANSFER_DIR)/ctr_transfer.mk
+
 I18N_IDS_H  := $(BUILD)/app_i18n_ids.h
 I18N_DATA_C := $(BUILD)/app_i18n_data.c
 
@@ -33,7 +39,7 @@ LIBCTRU  ?= $(DEVKITPRO)/libctru
 
 ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -std=gnu11 -g -Wall -O2 -mword-relocations -fomit-frame-pointer -ffunction-sections $(ARCH) \
-          $(CTR_I18N_INCLUDES) $(CTR_FONT12_INCLUDES) -I$(BUILD) -I$(PORTLIBS)/include -I$(LIBCTRU)/include -D__3DS__
+          $(CTR_I18N_INCLUDES) $(CTR_FONT12_INCLUDES) $(CTR_TRANSFER_INCLUDES) -I$(BUILD) -I$(PORTLIBS)/include -I$(LIBCTRU)/include -D__3DS__
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map
 LIBS := -L$(PORTLIBS)/lib -L$(LIBCTRU)/lib -lcitro3d -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljansson -lz -lctru -lm
 
@@ -41,11 +47,12 @@ CFILES := $(wildcard $(SOURCES)/*.c)
 OFILES := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
 I18N_LIB_OBJS := $(patsubst %.c,$(BUILD)/i18n_%.o,$(notdir $(CTR_I18N_SRCS)))
 FONT12_LIB_OBJS := $(patsubst %.c,$(BUILD)/f12_%.o,$(notdir $(CTR_FONT12_SRCS)))
+TRANSFER_LIB_OBJS := $(patsubst %.c,$(BUILD)/tr_%.o,$(notdir $(CTR_TRANSFER_SRCS)))
 I18N_DATA_OBJ := $(BUILD)/app_i18n_data.o
-ALL_OBJS := $(OFILES) $(I18N_LIB_OBJS) $(FONT12_LIB_OBJS) $(I18N_DATA_OBJ) $(SHBIN_O)
+ALL_OBJS := $(OFILES) $(I18N_LIB_OBJS) $(FONT12_LIB_OBJS) $(TRANSFER_LIB_OBJS) $(I18N_DATA_OBJ) $(SHBIN_O)
 ROMFS_FILES := $(shell find $(ROMFS) -type f 2>/dev/null)
 
-vpath %.c $(sort $(dir $(CTR_I18N_SRCS) $(CTR_FONT12_SRCS)))
+vpath %.c $(sort $(dir $(CTR_I18N_SRCS) $(CTR_FONT12_SRCS) $(CTR_TRANSFER_SRCS)))
 
 ICON_SRC := $(firstword $(wildcard $(ROMFS)/icon.png $(LIBCTRU)/default_icon.png /home/repos/FBI-cia-bridge/icon.png /home/repos/NSA/icon.png))
 RSF_FILE := app.rsf
@@ -78,6 +85,9 @@ $(BUILD)/i18n_%.o: %.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/f12_%.o: %.c $(SHBIN_H) | $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/tr_%.o: %.c | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(I18N_DATA_OBJ): $(I18N_DATA_C) | $(BUILD)
