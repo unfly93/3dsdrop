@@ -52,7 +52,7 @@ MAKEROM  := $(shell command -v makerom 2>/dev/null || find /home/3ds-homebrew /h
 .PHONY: all clean cia check-i18n test-gpu
 all: $(OUTPUT)/$(TARGET).3dsx cia
 
-$(eval $(call ctr_i18n_codegen,locales,$(I18N_IDS_H),$(I18N_DATA_C),STR_,en zh-CN,g_app_i18n_table))
+$(eval $(call ctr_i18n_codegen,locales,$(I18N_IDS_H),$(I18N_DATA_C),STR_,en zh-CN zh-TW ja,g_app_i18n_table))
 
 check-i18n:
 	$(CTR_I18N_PYTHON) $(CTR_I18N_GEN) --locales-dir locales --check

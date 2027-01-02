@@ -7,6 +7,7 @@
 #include "web_srv.h"
 #include "settings.h"
 #include "dir_picker.h"
+#include "lcd_power.h"
 #include <3ds.h>
 #include <arpa/inet.h>
 #include <malloc.h>
@@ -130,6 +131,7 @@ int main(int argc, char* argv[]) {
     gfxInitDefault();
     romfsInit();
     font12_init("romfs:/font12.bin");
+    lcd_power_init();
     sound_init();
     settings_init();
 
@@ -202,6 +204,6 @@ int main(int argc, char* argv[]) {
     if(s_acOk) acExit();
     if(s_cfguOk) cfguExit();
     if(s_amOk) amExit();
-    sound_exit(); font12_exit(); romfsExit(); gfxExit();
+    sound_exit(); lcd_power_exit(); font12_exit(); romfsExit(); gfxExit();
     return 0;
 }

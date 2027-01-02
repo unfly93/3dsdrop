@@ -1,6 +1,8 @@
 #include "web_srv.h"
 #include "app_i18n.h"
 #include "cia_install.h"
+#include "lcd_power.h"
+#include "qrencode.h"
 #include "version.h"
 #include "font12.h"
 #include "transfer_engine.h"
@@ -605,6 +607,42 @@ static void web_worker(void* arg) {
     }
 }
 
+static void web_draw_qr_bottom(const qr_code* qr, bool qrReady, const char* urlStr) {
+    fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
+    font12_draw_text(GFX_BOTTOM, 12, 8, 296, RGB8(130, 230, 190), TR(STR_WEB_QR_TITLE));
+    if(qrReady && qr && qr->size > 0) {
+        int scale = 140 / qr->size;
+        if(scale < 2) scale = 2;
+        if(scale > 6) scale = 6;
+        int qrPx = qr->size * scale;
+        int quiet = scale * 2;
+        int box = qrPx + quiet * 2;
+        int bx = (320 - box) / 2;
+        int by = 26 + (152 - box) / 2;
+        if(by < 26) by = 26;
+        fb_fill_rect(GFX_BOTTOM, bx, by, box, box, RGB8(255, 255, 255));
+        int ox = bx + quiet;
+        int oy = by + quiet;
+        /* Merge horizontal runs of dark modules to minimize GPU quads */
+        for(int y = 0; y < qr->size; y++) {
+            int x = 0;
+            while(x < qr->size) {
+                while(x < qr->size && !qr_dark(qr, x, y)) x++;
+                int start = x;
+                while(x < qr->size && qr_dark(qr, x, y)) x++;
+                if(x > start) {
+                    fb_fill_rect(GFX_BOTTOM, ox + start * scale, oy + y * scale,
+                                 (x - start) * scale, scale, RGB8(12, 16, 24));
+                }
+            }
+        }
+        font12_draw_text(GFX_BOTTOM, 12, 184, 296, RGB8(147, 197, 253), urlStr);
+    } else {
+        font12_draw_text(GFX_BOTTOM, 12, 88, 296, RGB8(251, 191, 36), TR(STR_WEB_QR_OFFLINE));
+    }
+    font12_draw_text(GFX_BOTTOM, 12, 206, 296, RGB8(148, 163, 184), TR(STR_WEB_HINT));
+}
+
 void web_srv_run(const char* ipStr) {
     web_ctx_t* c = (web_ctx_t*)calloc(1, sizeof(web_ctx_t)); if(!c) return;
     net_log_init(&c->log);
@@ -624,12 +662,22 @@ void web_srv_run(const char* ipStr) {
     c->worker = threadCreate(web_worker, c, 0x14000, 0x18, core, false);
     if(!c->worker && core == 2) c->worker = threadCreate(web_worker, c, 0x14000, 0x18, 1, false);
 
+    qr_code qr;
+    char urlStr[96];
+    snprintf(urlStr, sizeof(urlStr), "http://%s:%d/", c->ipStr, WEB_PORT);
+    bool qrReady = (strcmp(c->ipStr, "0.0.0.0") != 0) && qr_encode(urlStr, &qr);
+    bool showQr = qrReady;
+
     bool needDraw = true, prevAct = false;
     u64 prevP = ~0ULL, prevS = ~0ULL, lastDraw = 0; u32 prevLog = ~0U;
     char prevF[256] = {0}, prevSt[160] = {0}, prevId[160] = {0};
     while(aptMainLoop()) {
-        hidScanInput(); u32 down = hidKeysDown();
+        hidScanInput(); u32 down = hidKeysDown(), held = hidKeysHeld();
+        if(lcd_power_handle_wake(down, held)) { down = 0; needDraw = true; }
+        if(prevAct && !c->tele.active) { lcd_power_wake(); needDraw = true; }
+        if(down & KEY_L) { lcd_power_toggle(); if(!lcd_power_is_off()) needDraw = true; down = 0; }
         if(down & KEY_START) break;
+        if(down & KEY_X) { showQr = !showQr; needDraw = true; }
         if(down & KEY_B) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
@@ -642,7 +690,7 @@ void web_srv_run(const char* ipStr) {
         u64 nowMs = osGetTime();
         if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
-        if(needDraw) {
+        if(needDraw && !lcd_power_is_off()) {
             u64 _dk0 = svcGetSystemTick();
             needDraw = false; lastDraw = nowMs;
             prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->log.seq;
@@ -655,14 +703,17 @@ void web_srv_run(const char* ipStr) {
             snprintf(lReq, sizeof(lReq), TR(STR_WEB_REQ_FMT), c->lastReq[0] ? c->lastReq : "-");
             if(ui_frame_begin()) {
                 net_ui_draw_top(TR(STR_WEB_TITLE), RGB8(28, 118, 92), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, lReq);
-                net_ui_draw_bottom(&c->log, RGB8(130, 230, 190), TR(STR_WEB_HINT));
+                if(showQr) web_draw_qr_bottom(&qr, qrReady, urlStr);
+                else net_ui_draw_bottom(&c->log, RGB8(130, 230, 190), TR(STR_WEB_HINT));
                 ui_frame_end();
             }
             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);
         } else {
+            prevAct = c->tele.active;
             gspWaitForVBlank();
         }
     }
+    lcd_power_wake();
     c->running = false;
     if(c->tcpSock >= 0) { sock_close_gentle(c->tcpSock); c->tcpSock = -1; }
     if(c->worker) { threadJoin(c->worker, U64_MAX); threadFree(c->worker); }

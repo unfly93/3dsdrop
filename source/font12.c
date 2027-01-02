@@ -55,6 +55,7 @@ static C3D_Mtx s_projBot;
 static C3D_AttrInfo s_attrInfo;
 static C3D_BufInfo s_bufInfo;
 static C3D_Tex s_atlasTex;
+static C3D_Tex s_iconTex;
 static ui_vtx_t* s_vbo = NULL;
 static u16* s_ibo = NULL;
 
@@ -67,6 +68,11 @@ static u32 s_evictCursor = 1;
 static u32 s_frameGen = 1;
 static bool s_atlasDirty = false;
 static u16 s_fallbackSlot = 0;
+
+/* Optional 48x48 SMDH RGB565 icon slot (zero-deswizzle GPU upload) */
+static bool s_iconActive = false;
+static bool s_iconDirty = false;
+static gfxScreen_t s_iconScreen = GFX_BOTTOM;
 
 /* Per-frame quad batch counters */
 static bool s_inFrame = false;
@@ -329,13 +335,22 @@ bool font12_init(const char* path) {
     C3D_TexSetFilter(&s_atlasTex, GPU_NEAREST, GPU_NEAREST);
     C3D_TexSetWrap(&s_atlasTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
 
-    s_vbo = (ui_vtx_t*)linearAlloc(UI_MAX_QUADS_TOTAL * 4u * sizeof(ui_vtx_t));
-    s_ibo = (u16*)linearAlloc(UI_MAX_QUADS_TOTAL * 6u * sizeof(u16));
+    if(!C3D_TexInit(&s_iconTex, 64, 64, GPU_RGB565)) {
+        font12_exit();
+        return false;
+    }
+    memset(s_iconTex.data, 0, s_iconTex.size);
+    C3D_TexSetFilter(&s_iconTex, GPU_NEAREST, GPU_NEAREST);
+    C3D_TexSetWrap(&s_iconTex, GPU_CLAMP_TO_EDGE, GPU_CLAMP_TO_EDGE);
+    C3D_TexFlush(&s_iconTex);
+
+    s_vbo = (ui_vtx_t*)linearAlloc((UI_MAX_QUADS_TOTAL + 1u) * 4u * sizeof(ui_vtx_t));
+    s_ibo = (u16*)linearAlloc((UI_MAX_QUADS_TOTAL + 1u) * 6u * sizeof(u16));
     if(!s_vbo || !s_ibo) {
         font12_exit();
         return false;
     }
-    for(u32 q = 0; q < UI_MAX_QUADS_TOTAL; q++) {
+    for(u32 q = 0; q <= UI_MAX_QUADS_TOTAL; q++) {
         u16 base = (u16)(q * 4u);
         u32 idx = q * 6u;
         s_ibo[idx + 0] = base + 0;
@@ -345,7 +360,7 @@ bool font12_init(const char* path) {
         s_ibo[idx + 4] = base + 1;
         s_ibo[idx + 5] = base + 3;
     }
-    GSPGPU_FlushDataCache(s_ibo, UI_MAX_QUADS_TOTAL * 6u * sizeof(u16));
+    GSPGPU_FlushDataCache(s_ibo, (UI_MAX_QUADS_TOTAL + 1u) * 6u * sizeof(u16));
 
     AttrInfo_Init(&s_attrInfo);
     AttrInfo_AddLoader(&s_attrInfo, 0, GPU_FLOAT, 2);         /* v0: pos */
@@ -365,6 +380,7 @@ void font12_exit(void) {
     s_inFrame = false;
     if(s_vbo) { linearFree(s_vbo); s_vbo = NULL; }
     if(s_ibo) { linearFree(s_ibo); s_ibo = NULL; }
+    if(s_iconTex.data) { C3D_TexDelete(&s_iconTex); memset(&s_iconTex, 0, sizeof(s_iconTex)); }
     if(s_atlasTex.data) { C3D_TexDelete(&s_atlasTex); memset(&s_atlasTex, 0, sizeof(s_atlasTex)); }
     if(s_dvlb) {
         shaderProgramFree(&s_program);
@@ -388,19 +404,42 @@ bool ui_frame_begin(void) {
     if(s_frameGen == 0) s_frameGen = 1;
     s_topQuads = 0;
     s_botQuads = 0;
+    s_iconActive = false;
     s_inFrame = true;
     return true;
+}
+
+static void ui_draw_icon_quad(void) {
+    C3D_TexBind(0, &s_iconTex);
+    C3D_TexEnv* env0 = C3D_GetTexEnv(0);
+    C3D_TexEnvInit(env0);
+    C3D_TexEnvSrc(env0, C3D_RGB, GPU_TEXTURE0, 0, 0);
+    C3D_TexEnvFunc(env0, C3D_RGB, GPU_REPLACE);
+    C3D_TexEnvSrc(env0, C3D_Alpha, GPU_PRIMARY_COLOR, 0, 0);
+    C3D_TexEnvFunc(env0, C3D_Alpha, GPU_REPLACE);
+    C3D_DrawElements(GPU_TRIANGLES, 6, C3D_UNSIGNED_SHORT, s_ibo + (UI_MAX_QUADS_TOTAL * 6u));
+    /* Restore atlas texture + TEV */
+    C3D_TexBind(0, &s_atlasTex);
+    C3D_TexEnvInit(env0);
+    C3D_TexEnvSrc(env0, C3D_RGB, GPU_PRIMARY_COLOR, 0, 0);
+    C3D_TexEnvFunc(env0, C3D_RGB, GPU_REPLACE);
+    C3D_TexEnvSrc(env0, C3D_Alpha, GPU_PRIMARY_COLOR, GPU_TEXTURE0, 0);
+    C3D_TexEnvFunc(env0, C3D_Alpha, GPU_MODULATE);
 }
 
 void ui_frame_end(void) {
     if(!s_gpuReady || !s_inFrame) return;
     s_inFrame = false;
 
-    if(s_topQuads == 0 && s_botQuads == 0) return;
+    if(s_topQuads == 0 && s_botQuads == 0 && !s_iconActive) return;
 
     if(s_atlasDirty) {
         C3D_TexFlush(&s_atlasTex);
         s_atlasDirty = false;
+    }
+    if(s_iconDirty) {
+        C3D_TexFlush(&s_iconTex);
+        s_iconDirty = false;
     }
     if(s_topQuads > 0) {
         GSPGPU_FlushDataCache(s_vbo, s_topQuads * 4u * sizeof(ui_vtx_t));
@@ -408,26 +447,61 @@ void ui_frame_end(void) {
     if(s_botQuads > 0) {
         GSPGPU_FlushDataCache(s_vbo + (UI_MAX_QUADS_SCREEN * 4u), s_botQuads * 4u * sizeof(ui_vtx_t));
     }
+    if(s_iconActive) {
+        GSPGPU_FlushDataCache(s_vbo + (UI_MAX_QUADS_TOTAL * 4u), 4u * sizeof(ui_vtx_t));
+    }
 
     if(!C3D_FrameBegin(C3D_FRAME_SYNCDRAW)) return;
     ui_bind_pipeline_state();
 
-    if(s_topQuads > 0) {
+    if(s_topQuads > 0 || (s_iconActive && s_iconScreen == GFX_TOP)) {
         C3D_RenderTargetClear(s_topTarget, C3D_CLEAR_COLOR, 0x10141CFFu, 0);
         C3D_FrameDrawOn(s_topTarget);
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_uLocProj, &s_projTop);
-        C3D_DrawElements(GPU_TRIANGLES, (int)(s_topQuads * 6u), C3D_UNSIGNED_SHORT, s_ibo);
+        if(s_topQuads > 0) {
+            C3D_DrawElements(GPU_TRIANGLES, (int)(s_topQuads * 6u), C3D_UNSIGNED_SHORT, s_ibo);
+        }
+        if(s_iconActive && s_iconScreen == GFX_TOP) {
+            ui_draw_icon_quad();
+        }
     }
 
-    if(s_botQuads > 0) {
+    if(s_botQuads > 0 || (s_iconActive && s_iconScreen == GFX_BOTTOM)) {
         C3D_RenderTargetClear(s_botTarget, C3D_CLEAR_COLOR, 0x141822FFu, 0);
         C3D_FrameDrawOn(s_botTarget);
         C3D_FVUnifMtx4x4(GPU_VERTEX_SHADER, s_uLocProj, &s_projBot);
-        C3D_DrawElements(GPU_TRIANGLES, (int)(s_botQuads * 6u), C3D_UNSIGNED_SHORT,
-                         s_ibo + (UI_MAX_QUADS_SCREEN * 6u));
+        if(s_botQuads > 0) {
+            C3D_DrawElements(GPU_TRIANGLES, (int)(s_botQuads * 6u), C3D_UNSIGNED_SHORT,
+                             s_ibo + (UI_MAX_QUADS_SCREEN * 6u));
+        }
+        if(s_iconActive && s_iconScreen == GFX_BOTTOM) {
+            ui_draw_icon_quad();
+        }
     }
 
     C3D_FrameEnd(0);
+}
+
+void fb_draw_smdh_icon(gfxScreen_t scr, int x, int y, const u8* icon48_rgb565) {
+    if(!s_gpuReady || !s_iconTex.data || !s_vbo || !icon48_rgb565) return;
+    /* 48x48 SMDH icon is 6x6 8x8 Morton RGB565 tiles (768 bytes per tile-row) */
+    u8* dst = (u8*)s_iconTex.data;
+    for(int ty = 0; ty < 6; ty++) {
+        memcpy(dst + (size_t)ty * 1024u, icon48_rgb565 + (size_t)ty * 768u, 768u);
+    }
+    s_iconDirty = true;
+    s_iconActive = true;
+    s_iconScreen = scr;
+
+    const float x0 = (float)x, y0 = (float)y;
+    const float x1 = (float)(x + 48), y1 = (float)(y + 48);
+    const float u0 = 0.0f, u1 = 48.0f / 64.0f;
+    const float vTop = 1.0f, vBot = 1.0f - (48.0f / 64.0f);
+    ui_vtx_t* v = s_vbo + (UI_MAX_QUADS_TOTAL * 4u);
+    v[0] = (ui_vtx_t){ x0, y0, u0, vTop, 255, 255, 255, 255 };
+    v[1] = (ui_vtx_t){ x1, y0, u1, vTop, 255, 255, 255, 255 };
+    v[2] = (ui_vtx_t){ x0, y1, u0, vBot, 255, 255, 255, 255 };
+    v[3] = (ui_vtx_t){ x1, y1, u1, vBot, 255, 255, 255, 255 };
 }
 
 void fb_fill_rect(gfxScreen_t scr, int x, int y, int w, int h, u32 col) {

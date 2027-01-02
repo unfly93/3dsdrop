@@ -1,5 +1,6 @@
 #include "cia_install.h"
 #include "ctr_err.h"
+#include "settings.h"
 #include <curl/curl.h>
 #include <stdio.h>
 #include <string.h>
@@ -82,6 +83,43 @@ static Result fs_add_seed(u64 tid, const u8 seed[16]) {
     return R_FAILED(ret) ? ret : cb[1];
 }
 
+typedef struct __attribute__((packed)) {
+    u64 titleId;
+    u8  seed[16];
+    u8  reserved[8];
+} seeddb_entry_t;
+
+static bool lookup_seeddb_file(const char* path, u64 tid, u8 outSeed[16]) {
+    FILE* fp = fopen(path, "rb");
+    if(!fp) return false;
+    u32 count = 0;
+    u8 hdr[16];
+    bool found = false;
+    if(fread(hdr, 1, sizeof(hdr), fp) == sizeof(hdr)) {
+        memcpy(&count, hdr, sizeof(count));
+        if(count > 0 && count <= 65536u) {
+            seeddb_entry_t batch[128];
+            u32 left = count;
+            while(left > 0) {
+                u32 chunk = (left > 128u) ? 128u : left;
+                size_t got = fread(batch, sizeof(seeddb_entry_t), chunk, fp);
+                if(got == 0) break;
+                for(size_t i = 0; i < got; i++) {
+                    if(batch[i].titleId == tid) {
+                        memcpy(outSeed, batch[i].seed, 16);
+                        found = true;
+                        break;
+                    }
+                }
+                if(found) break;
+                left -= (u32)got;
+            }
+        }
+    }
+    fclose(fp);
+    return found;
+}
+
 static void dl_import_seed(u64 tid) {
     if(!tid) return;
     /* 1. 优先读取本地 /fbi/seed/<tid>.dat，离线零等待 */
@@ -97,7 +135,17 @@ static void dl_import_seed(u64 tid) {
             return;
         }
     }
-    /* 2. 仅标准 3DS 游戏本体 (00040000) 且已连 Wi-Fi 时联网取 Seed */
+    /* 2. 离线检索 GodMode9 / 3ds 的 seeddb.bin */
+    {
+        u8 dbSeed[16];
+        if(lookup_seeddb_file("sdmc:/gm9/support/seeddb.bin", tid, dbSeed) ||
+           lookup_seeddb_file("sdmc:/3ds/seeddb.bin", tid, dbSeed)) {
+            fs_add_seed(tid, dbSeed);
+            return;
+        }
+    }
+    /* 3. 若允许联网拉取且为标准游戏本体 (00040000) 并已连 Wi-Fi，则从 CDN 获取 */
+    if(!g_settings.onlineSeedFetch) return;
     if((tid >> 32) != 0x00040000ULL) return;
     u32 wifiSt = 0;
     if(R_FAILED(ACU_GetWifiStatus(&wifiSt)) || wifiSt == 0) return;

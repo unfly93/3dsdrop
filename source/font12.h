@@ -17,6 +17,7 @@ void fb_fill_rect(gfxScreen_t screen, int x, int y, int w, int h, u32 color);
 void fb_draw_rect_outline(gfxScreen_t screen, int x, int y, int w, int h, u32 color);
 void fb_draw_progress(gfxScreen_t screen, int x, int y, int w, int h, float progress, u32 fg, u32 bg, u32 border);
 int  font12_draw_text(gfxScreen_t screen, int x, int y, int maxW, u32 color, const char* utf8);
+void fb_draw_smdh_icon(gfxScreen_t screen, int x, int y, const u8* icon48_rgb565);
 
 void fb_draw_topbar_status(void);
 void font12_format_eta(u64 remBytes, u64 bytesPerSec, char* out, size_t outSz);

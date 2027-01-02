@@ -162,6 +162,7 @@ typedef struct {
     u8 localFsPrioIdx;     /* 0..3 -> 默认/-8/-16/-24 */
     u8 localRefreshIdx;    /* 0:1s / 1:不刷新 */
     u8 ciaInstallMode;     /* 0:仅保存 / 1:自动安装 */
+    u8 onlineSeedFetch;    /* 0:仅离线Seed / 1:允许联网拉取Seed */
 
     /* 网络块 */
     u8 netPerfDebug;       /* 0:关 / 1:开（网络调试打点） */

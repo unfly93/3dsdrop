@@ -115,6 +115,7 @@ void settings_fill_defaults(app_settings_t* cfg) {
     cfg->localFsPrioIdx     = n3ds ? CFG_FS_PRIO_MAX : CFG_FS_PRIO_HIGH;
     cfg->localRefreshIdx    = CFG_REF_1S;
     cfg->ciaInstallMode     = 1;
+    cfg->onlineSeedFetch    = 1;
 
     cfg->netPerfDebug       = 0;
     cfg->netSocBufIdx       = CFG_SOC_2M;
@@ -147,6 +148,7 @@ void settings_clamp(app_settings_t* cfg) {
     cfg->localFsPrioIdx     = clamp_u8(cfg->localFsPrioIdx, CFG_FS_PRIO_COUNT);
     cfg->localRefreshIdx    = clamp_u8(cfg->localRefreshIdx, CFG_REF_COUNT);
     cfg->ciaInstallMode     = clamp_u8(cfg->ciaInstallMode, 2);
+    cfg->onlineSeedFetch    = clamp_u8(cfg->onlineSeedFetch, 2);
 
     cfg->netPerfDebug       = clamp_u8(cfg->netPerfDebug, 2);
     cfg->netSocBufIdx       = clamp_u8(cfg->netSocBufIdx, CFG_SOC_COUNT);
@@ -185,6 +187,7 @@ void settings_init(void) {
         else if(strcmp(key, "localFsPrioIdx") == 0) g_settings.localFsPrioIdx = (u8)val;
         else if(strcmp(key, "localRefreshIdx") == 0) g_settings.localRefreshIdx = (u8)val;
         else if(strcmp(key, "ciaInstallMode") == 0) g_settings.ciaInstallMode = (u8)val;
+        else if(strcmp(key, "onlineSeedFetch") == 0) g_settings.onlineSeedFetch = (u8)val;
         else if(strcmp(key, "netPerfDebug") == 0) g_settings.netPerfDebug = (u8)val;
         else if(strcmp(key, "netSocBufIdx") == 0) g_settings.netSocBufIdx = (u8)val;
         else if(strcmp(key, "netSockBufIdx") == 0) g_settings.netSockBufIdx = (u8)val;
@@ -215,6 +218,7 @@ bool settings_save(void) {
         "localFsPrioIdx=%u\n"
         "localRefreshIdx=%u\n"
         "ciaInstallMode=%u\n"
+        "onlineSeedFetch=%u\n"
         "netPerfDebug=%u\n"
         "netSocBufIdx=%u\n"
         "netSockBufIdx=%u\n"
@@ -234,6 +238,7 @@ bool settings_save(void) {
         g_settings.localFsPrioIdx,
         g_settings.localRefreshIdx,
         g_settings.ciaInstallMode,
+        g_settings.onlineSeedFetch,
         g_settings.netPerfDebug,
         g_settings.netSocBufIdx,
         g_settings.netSockBufIdx,
@@ -332,6 +337,7 @@ bool settings_menu_run(void) {
         { STR_SET_LPFSLOT_NAME, STR_SET_LPFSLOT_DESC, &tmp.localPrefetchSlots,CFG_PF_SLOT_COUNT, NULL,           s_lblPfSlotIds },
         { STR_SET_LFSPRIO_NAME, STR_SET_LFSPRIO_DESC, &tmp.localFsPrioIdx,    CFG_FS_PRIO_COUNT, NULL,           s_lblFsPrioIds },
         { STR_SET_LREF_NAME,    STR_SET_LREF_DESC,    &tmp.localRefreshIdx,   CFG_REF_COUNT,     NULL,           s_lblRefreshIds },
+        { STR_SET_OSEED_NAME,   STR_SET_OSEED_DESC,   &tmp.onlineSeedFetch,   2,                 NULL,           s_lblBoolIds },
     };
     cfg_item_t netItems[] = {
         { STR_SET_NPERF_NAME,   STR_SET_NPERF_DESC,   &tmp.netPerfDebug,      2,                 NULL,           s_lblBoolIds },

@@ -1,6 +1,7 @@
 #include "bridge_srv.h"
 #include "app_i18n.h"
 #include "cia_install.h"
+#include "lcd_power.h"
 #include "font12.h"
 #include "sound.h"
 #include "transfer_engine.h"
@@ -329,7 +330,10 @@ void bridge_srv_run(const char* ipStr) {
     u64 prevP = ~0ULL, prevS = ~0ULL, lastDraw = 0; u32 prevLog = ~0U;
     char prevF[256] = {0}, prevSt[160] = {0}, prevId[160] = {0};
     while(aptMainLoop()) {
-        hidScanInput(); u32 down = hidKeysDown();
+        hidScanInput(); u32 down = hidKeysDown(), held = hidKeysHeld();
+        if(lcd_power_handle_wake(down, held)) { down = 0; needDraw = true; }
+        if(prevAct && !c->tele.active) { lcd_power_wake(); needDraw = true; }
+        if(down & KEY_L) { lcd_power_toggle(); if(!lcd_power_is_off()) needDraw = true; down = 0; }
         if(down & KEY_START) break;
         if(down & KEY_B) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
@@ -346,7 +350,7 @@ void bridge_srv_run(const char* ipStr) {
         u64 nowMs = osGetTime();
         if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
-        if(needDraw) {
+        if(needDraw && !lcd_power_is_off()) {
             u64 _dk0 = svcGetSystemTick();
             needDraw = false; lastDraw = nowMs;
             prevAct = c->tele.active; prevP = c->tele.processed; prevS = c->tele.bytesPerSec; prevLog = c->log.seq;
@@ -365,9 +369,11 @@ void bridge_srv_run(const char* ipStr) {
             }
             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);
         } else {
+            prevAct = c->tele.active;
             gspWaitForVBlank();
         }
     }
+    lcd_power_wake();
     c->running = false;
     if(c->tcpSock >= 0) close(c->tcpSock);
     if(c->udpSock >= 0) close(c->udpSock);
