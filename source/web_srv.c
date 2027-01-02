@@ -593,9 +593,7 @@ void web_srv_run(const char* ipStr) {
     c->worker = threadCreate(web_worker, c, 0x14000, 0x18, core, false);
     if(!c->worker && core == 2) c->worker = threadCreate(web_worker, c, 0x14000, 0x18, 1, false);
 
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-    bool needDraw = true, prevAct = false; int botSync = 2;
+    bool needDraw = true, prevAct = false;
     u64 prevP = ~0ULL, prevS = ~0ULL, lastDraw = 0; u32 prevLog = ~0U;
     char prevF[256] = {0}, prevSt[160] = {0}, prevId[160] = {0};
     while(aptMainLoop()) {
@@ -608,11 +606,9 @@ void web_srv_run(const char* ipStr) {
         if(!c->tele.active && (down & KEY_SELECT)) {
             settings_menu_run();
             if(c->log.count == 0) snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->tcpSock >= 0 ? TR(STR_WEB_WAIT) : TR(STR_WEB_BIND_FAIL));
-            needDraw = true; botSync = 2;
+            needDraw = true;
         }
         u64 nowMs = osGetTime();
-        if(c->log.seq != prevLog) botSync = 2;
-        if(botSync > 0) needDraw = true;
         if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
         if(needDraw) {
@@ -626,19 +622,16 @@ void web_srv_run(const char* ipStr) {
             snprintf(l1, sizeof(l1), TR(STR_WEB_ADDR_FMT), c->ipStr, WEB_PORT);
             snprintf(l2, sizeof(l2), TR(STR_WEB_STATE_FMT), c->tele.active ? c->tele.statusText : c->idleStatus);
             snprintf(lReq, sizeof(lReq), TR(STR_WEB_REQ_FMT), c->lastReq[0] ? c->lastReq : "-");
-            net_ui_draw_top(TR(STR_WEB_TITLE), RGB8(28, 118, 92), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, lReq);
-            if(botSync > 0) {
-                botSync--;
+            if(ui_frame_begin()) {
+                net_ui_draw_top(TR(STR_WEB_TITLE), RGB8(28, 118, 92), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, lReq);
                 net_ui_draw_bottom(&c->log, RGB8(130, 230, 190), TR(STR_WEB_HINT));
+                ui_frame_end();
             }
-            gfxFlushBuffers();
-            gfxSwapBuffers();
             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);
+        } else {
+            gspWaitForVBlank();
         }
-        gspWaitForVBlank();
     }
-    gfxSetDoubleBuffering(GFX_TOP, false);
-    gfxSetDoubleBuffering(GFX_BOTTOM, false);
     c->running = false;
     if(c->tcpSock >= 0) { sock_close_gentle(c->tcpSock); c->tcpSock = -1; }
     if(c->worker) { threadJoin(c->worker, U64_MAX); threadFree(c->worker); }

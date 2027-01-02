@@ -325,8 +325,7 @@ void bridge_srv_run(const char* ipStr) {
     c->worker = threadCreate(br_worker, c, 0x10000, 0x18, core, false);
     if(!c->worker && core == 2) c->worker = threadCreate(br_worker, c, 0x10000, 0x18, 1, false);
 
-    gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
-    bool needDraw = true, prevAct = false; int botSync = 2;
+    bool needDraw = true, prevAct = false;
     u64 prevP = ~0ULL, prevS = ~0ULL, lastDraw = 0; u32 prevLog = ~0U;
     char prevF[256] = {0}, prevSt[160] = {0}, prevId[160] = {0};
     while(aptMainLoop()) {
@@ -336,17 +335,15 @@ void bridge_srv_run(const char* ipStr) {
             if(c->tele.active && !c->cancelTransfer) { c->cancelTransfer = true; needDraw = true; }
             else if(!c->tele.active) break;
         }
-        if(!c->tele.active && (down & KEY_X)) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; botSync = 2; }
+        if(!c->tele.active && (down & KEY_X)) { dir_picker_run(c->saveDir, sizeof(c->saveDir)); needDraw = true; }
         if(!c->tele.active && (down & KEY_Y)) { c->ciaInstallMode = !c->ciaInstallMode; g_settings.ciaInstallMode = c->ciaInstallMode ? 1 : 0; settings_save(); br_log(c, c->ciaInstallMode ? TR(STR_LOG_MODE_AUTO) : TR(STR_LOG_MODE_SAVE)); needDraw = true; }
         if(!c->tele.active && (down & KEY_SELECT)) {
             settings_menu_run();
             c->useZlib = (g_settings.netBridgeZlib != 0);
             if(c->log.count == 0) snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", c->tcpSock >= 0 ? TR(STR_BR_WAIT) : TR(STR_BR_BIND_FAIL));
-            needDraw = true; botSync = 2;
+            needDraw = true;
         }
         u64 nowMs = osGetTime();
-        if(c->log.seq != prevLog) botSync = 2;
-        if(botSync > 0) needDraw = true;
         if(down || c->tele.active != prevAct || c->log.seq != prevLog || strcmp(c->tele.currentFile, prevF) != 0 || strcmp(c->tele.statusText, prevSt) != 0 || strcmp(c->idleStatus, prevId) != 0) needDraw = true;
         else if((c->tele.processed != prevP || c->tele.bytesPerSec != prevS) && (nowMs - lastDraw >= 1000)) needDraw = true;
         if(needDraw) {
@@ -361,17 +358,16 @@ void bridge_srv_run(const char* ipStr) {
             else snprintf(zTag, sizeof(zTag), "RAW");
             snprintf(l1, sizeof(l1), TR(STR_LS_ADDR_FMT), c->ipStr, BR_TCP_PORT, c->saveDir);
             snprintf(l2, sizeof(l2), TR(STR_BR_STATE_FMT), c->tele.active ? c->tele.statusText : c->idleStatus, c->ciaInstallMode ? TR(STR_CIA_MODE_AUTO) : TR(STR_CIA_MODE_SAVE), zTag);
-            net_ui_draw_top(TR(STR_BR_TITLE), RGB8(180, 83, 9), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
-            if(botSync > 0) {
-                botSync--;
+            if(ui_frame_begin()) {
+                net_ui_draw_top(TR(STR_BR_TITLE), RGB8(180, 83, 9), l1, l2, &c->tele, c->peakBps, c->avgBps, c->startMs, c->elapsedMs, NULL);
                 net_ui_draw_bottom(&c->log, RGB8(253, 186, 116), TR(STR_LS_HINT));
+                ui_frame_end();
             }
-            gfxFlushBuffers(); gfxSwapBuffers();
             if(c->tele.active) c->tele.drawTicks += (svcGetSystemTick() - _dk0);
+        } else {
+            gspWaitForVBlank();
         }
-        gspWaitForVBlank();
     }
-    gfxSetDoubleBuffering(GFX_TOP, false); gfxSetDoubleBuffering(GFX_BOTTOM, false);
     c->running = false;
     if(c->tcpSock >= 0) close(c->tcpSock);
     if(c->udpSock >= 0) close(c->udpSock);

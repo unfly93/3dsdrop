@@ -21,6 +21,11 @@ include $(CTR_I18N_DIR)/ctr_i18n.mk
 I18N_IDS_H  := $(BUILD)/app_i18n_ids.h
 I18N_DATA_C := $(BUILD)/app_i18n_data.c
 
+PICASSO     := $(DEVKITPRO)/tools/bin/picasso
+BIN2S       := $(DEVKITPRO)/tools/bin/bin2s
+SHBIN_H     := $(BUILD)/ui_vshader_shbin.h
+SHBIN_O     := $(BUILD)/ui_vshader_shbin.o
+
 PORTLIBS ?= $(DEVKITPRO)/portlibs/3ds
 LIBCTRU  ?= $(DEVKITPRO)/libctru
 
@@ -28,13 +33,13 @@ ARCH := -march=armv6k -mtune=mpcore -mfloat-abi=hard -mtp=soft
 CFLAGS := -std=gnu11 -g -Wall -O2 -mword-relocations -fomit-frame-pointer -ffunction-sections $(ARCH) \
           $(CTR_I18N_INCLUDES) -I$(BUILD) -I$(PORTLIBS)/include -I$(LIBCTRU)/include -D__3DS__
 LDFLAGS := -specs=3dsx.specs -g $(ARCH) -Wl,-Map,$(BUILD)/$(TARGET).map
-LIBS := -L$(PORTLIBS)/lib -L$(LIBCTRU)/lib -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljansson -lz -lctru -lm
+LIBS := -L$(PORTLIBS)/lib -L$(LIBCTRU)/lib -lcitro3d -lcurl -lmbedtls -lmbedx509 -lmbedcrypto -ljansson -lz -lctru -lm
 
 CFILES := $(wildcard $(SOURCES)/*.c)
 OFILES := $(patsubst $(SOURCES)/%.c,$(BUILD)/%.o,$(CFILES))
 I18N_LIB_OBJS := $(patsubst %.c,$(BUILD)/i18n_%.o,$(notdir $(CTR_I18N_SRCS)))
 I18N_DATA_OBJ := $(BUILD)/app_i18n_data.o
-ALL_OBJS := $(OFILES) $(I18N_LIB_OBJS) $(I18N_DATA_OBJ)
+ALL_OBJS := $(OFILES) $(I18N_LIB_OBJS) $(I18N_DATA_OBJ) $(SHBIN_O)
 ROMFS_FILES := $(shell find $(ROMFS) -type f 2>/dev/null)
 
 vpath %.c $(sort $(dir $(CTR_I18N_SRCS)))
@@ -44,7 +49,7 @@ RSF_FILE := app.rsf
 BANNERTOOL := $(shell command -v bannertool 2>/dev/null || find /home/3ds-homebrew /home/repos /opt/devkitpro -name bannertool -type f 2>/dev/null | head -n 1)
 MAKEROM  := $(shell command -v makerom 2>/dev/null || find /home/3ds-homebrew /home/repos /opt/devkitpro -name makerom -type f 2>/dev/null | head -n 1)
 
-.PHONY: all clean cia check-i18n
+.PHONY: all clean cia check-i18n test-gpu
 all: $(OUTPUT)/$(TARGET).3dsx cia
 
 $(eval $(call ctr_i18n_codegen,locales,$(I18N_IDS_H),$(I18N_DATA_C),STR_,en zh-CN,g_app_i18n_table))
@@ -52,13 +57,26 @@ $(eval $(call ctr_i18n_codegen,locales,$(I18N_IDS_H),$(I18N_DATA_C),STR_,en zh-C
 check-i18n:
 	$(CTR_I18N_PYTHON) $(CTR_I18N_GEN) --locales-dir locales --check
 
+test-gpu: | $(BUILD)
+	gcc -std=c11 -Wall -Wextra -Werror tests/test_gpu_atlas.c -o $(BUILD)/test_gpu_atlas -lm
+	$(BUILD)/test_gpu_atlas
+
 $(BUILD):
 	@mkdir -p $(BUILD)
 
 $(OUTPUT):
 	@mkdir -p $(OUTPUT)
 
-$(BUILD)/%.o: $(SOURCES)/%.c $(I18N_IDS_H) | $(BUILD)
+$(BUILD)/ui_vshader.shbin: $(SOURCES)/ui_vshader.v.pica | $(BUILD)
+	$(PICASSO) -o $@ $<
+
+$(BUILD)/ui_vshader_shbin.s $(SHBIN_H): $(BUILD)/ui_vshader.shbin | $(BUILD)
+	$(BIN2S) -a 4 -H $(SHBIN_H) $< > $(BUILD)/ui_vshader_shbin.s && printf '\n' >> $(BUILD)/ui_vshader_shbin.s
+
+$(SHBIN_O): $(BUILD)/ui_vshader_shbin.s | $(BUILD)
+	$(CC) $(ARCH) -c $< -o $@
+
+$(BUILD)/%.o: $(SOURCES)/%.c $(I18N_IDS_H) $(SHBIN_H) | $(BUILD)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/i18n_%.o: %.c | $(BUILD)

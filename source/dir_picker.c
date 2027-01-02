@@ -94,10 +94,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
     dp_load_all(dirs, &dirCount, curDir, curDirSz, &presetIdx);
 
     int cur = (presetIdx >= 0 && presetIdx < dirCount) ? presetIdx : 0;
-    int dirty = 2; bool changed = false;
-
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
+    bool dirty = true; bool changed = false;
 
     while(aptMainLoop()) {
         hidScanInput();
@@ -106,8 +103,8 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             dp_save_all(dirs, dirCount, curDir);
             break;
         }
-        if(d & KEY_UP)   { cur = (cur - 1 + dirCount) % dirCount; dirty = 2; }
-        if(d & KEY_DOWN) { cur = (cur + 1) % dirCount; dirty = 2; }
+        if(d & KEY_UP)   { cur = (cur - 1 + dirCount) % dirCount; dirty = true; }
+        if(d & KEY_DOWN) { cur = (cur + 1) % dirCount; dirty = true; }
         if((d & KEY_L) && cur > 0) {
             char tmp[256];
             memcpy(tmp, dirs[cur], 256);
@@ -117,7 +114,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             else if(presetIdx == cur - 1) presetIdx = cur;
             cur--;
             dp_save_all(dirs, dirCount, curDir);
-            dirty = 2;
+            dirty = true;
         }
         if((d & KEY_R) && cur + 1 < dirCount) {
             char tmp[256];
@@ -128,7 +125,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             else if(presetIdx == cur + 1) presetIdx = cur;
             cur++;
             dp_save_all(dirs, dirCount, curDir);
-            dirty = 2;
+            dirty = true;
         }
         if(d & KEY_A) {
             presetIdx = cur;
@@ -138,6 +135,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             break;
         }
         if((d & KEY_X) && dirCount < DP_MAX_DIRS) {
+            /* Strictly outside ui_frame_begin/end so swkbd applet renders cleanly */
             SwkbdState swkbd;
             char buf[256] = {0};
             swkbdInit(&swkbd, SWKBD_TYPE_NORMAL, 2, sizeof(buf) - 1);
@@ -150,7 +148,7 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
                 cur = dirCount++;
                 dp_save_all(dirs, dirCount, curDir);
             }
-            dirty = 2;
+            dirty = true;
         }
         if((d & KEY_Y) && dirCount > 1) {
             for(int i = cur; i + 1 < dirCount; i++) memcpy(dirs[i], dirs[i + 1], 256);
@@ -161,34 +159,36 @@ bool dir_picker_run(char* curDir, size_t curDirSz) {
             snprintf(curDir, curDirSz, "%s", dirs[presetIdx]);
             dp_save_all(dirs, dirCount, curDir);
             changed = true;
-            dirty = 2;
+            dirty = true;
         }
 
-        if(dirty > 0) {
-            dirty--;
-            fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
-            fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
-            char hd[64];
-            snprintf(hd, sizeof(hd), TR(STR_DIR_TITLE_FMT), dirCount, DP_MAX_DIRS);
-            font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), hd);
-            fb_draw_topbar_status();
+        if(dirty) {
+            dirty = false;
+            if(ui_frame_begin()) {
+                fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
+                fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(32, 82, 136));
+                char hd[64];
+                snprintf(hd, sizeof(hd), TR(STR_DIR_TITLE_FMT), dirCount, DP_MAX_DIRS);
+                font12_draw_text(GFX_TOP, 10, 6, 296, RGB8(255, 255, 255), hd);
+                fb_draw_topbar_status();
 
-            int topIdx = cur >= 10 ? cur - 9 : 0;
-            for(int i = topIdx; i < dirCount && i < topIdx + 10; i++) {
-                int y = 30 + (i - topIdx) * 20;
-                if(i == cur) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 99, 235));
-                char line[280];
-                snprintf(line, sizeof(line), "%s%d. %s", (i == presetIdx) ? "* " : "  ", i + 1, dirs[i]);
-                font12_draw_text(GFX_TOP, 12, y, 376, i == cur ? RGB8(255,255,255) : RGB8(220,230,242), line);
+                int topIdx = cur >= 10 ? cur - 9 : 0;
+                for(int i = topIdx; i < dirCount && i < topIdx + 10; i++) {
+                    int y = 30 + (i - topIdx) * 20;
+                    if(i == cur) fb_fill_rect(GFX_TOP, 8, y - 2, 384, 18, RGB8(37, 99, 235));
+                    char line[280];
+                    snprintf(line, sizeof(line), "%s%d. %s", (i == presetIdx) ? "* " : "  ", i + 1, dirs[i]);
+                    font12_draw_text(GFX_TOP, 12, y, 376, i == cur ? RGB8(255,255,255) : RGB8(220,230,242), line);
+                }
+
+                fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
+                font12_draw_text(GFX_BOTTOM, 14, 24, 292, RGB8(140, 190, 255), TR(STR_DIR_OPS_TITLE));
+                font12_draw_text(GFX_BOTTOM, 14, 52, 292, RGB8(230, 236, 245), TR(STR_DIR_OPS_HINT));
+                ui_frame_end();
             }
-
-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
-            font12_draw_text(GFX_BOTTOM, 14, 24, 292, RGB8(140, 190, 255), TR(STR_DIR_OPS_TITLE));
-            font12_draw_text(GFX_BOTTOM, 14, 52, 292, RGB8(230, 236, 245), TR(STR_DIR_OPS_HINT));
-            gfxFlushBuffers();
-            gfxSwapBuffers();
+        } else {
+            gspWaitForVBlank();
         }
-        gspWaitForVBlank();
     }
     return changed;
 }

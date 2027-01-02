@@ -30,8 +30,10 @@ jobs:
           curl -fsSL -o /tmp/bannertool.zip https://github.com/Epicpkmn11/bannertool/releases/download/v1.2.2/bannertool.zip
           unzip -o -j /tmp/bannertool.zip linux-x86_64/bannertool -d /usr/local/bin && chmod +x /usr/local/bin/bannertool
 
-      - name: Validate i18n locales
-        run: make check-i18n
+      - name: Validate i18n locales & GPU atlas tests
+        run: |
+          make check-i18n
+          if command -v gcc >/dev/null 2>&1; then make test-gpu; fi
 
       - name: Build
         run: make

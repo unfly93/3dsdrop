@@ -349,9 +349,6 @@ bool settings_menu_run(void) {
     const int localCnt = (int)(sizeof(localItems) / sizeof(localItems[0]));
     const int netCnt   = (int)(sizeof(netItems) / sizeof(netItems[0]));
 
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
-
     int tab = 0; /* 0: 常规与本地, 1: 网络传输 */
     int cur = 0;
     bool needTop = true, needBot = true;
@@ -429,7 +426,7 @@ bool settings_menu_run(void) {
             }
             netBatchLabels[0] = TR(STR_VAL_BATCH_OFF);
 
-            {
+            if(ui_frame_begin()) {
                 fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));
                 fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(36, 78, 130));
                 font12_draw_text(GFX_TOP, 10, 6, 260, RGB8(255, 255, 255), TR(STR_SET_TITLE));
@@ -457,9 +454,7 @@ bool settings_menu_run(void) {
                     font12_draw_text(GFX_TOP, 182, y, 130, sel ? RGB8(134, 239, 172) : RGB8(147, 197, 253), vbuf);
                     draw_slider_bar(318, y + 4, 68, (int)val, items[i].count, sel);
                 }
-            }
 
-            {
                 u32 memUsed = 0, memFree = 0;
                 settings_get_heap_mem(&memUsed, &memFree, NULL);
 
@@ -481,12 +476,12 @@ bool settings_menu_run(void) {
                 font12_draw_text(GFX_BOTTOM, 12, 146, 296, RGB8(134, 239, 172), TR(statusId));
 
                 font12_draw_text(GFX_BOTTOM, 12, 174, 296, RGB8(148, 163, 184), TR(STR_SET_HINT));
-            }
 
-            gfxFlushBuffers();
-            gfxSwapBuffers();
+                ui_frame_end();
+            }
+        } else {
+            gspWaitForVBlank();
         }
-        gspWaitForVBlank();
     }
 
     app_i18n_apply(g_settings.lang);

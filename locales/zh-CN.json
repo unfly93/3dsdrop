@@ -99,7 +99,7 @@
   "SET_SYS_FMT": "机型: %s   CPU限制: 30%%\n应用内存: 已用 %.1f / 剩余 %.1f MiB",
   "SET_HINT": "[上/下] 选项   [左/右] 调档   [L/R] 切分页\n[Y] 恢复推荐默认   [A] 保存(不退出)\n[B / SELECT] 返回上一界面",
 
-  "NETUI_STATS_FMT": "%s\n%s\n文件: %s\n进度: %.2f / %.2f MiB (%.1f%%)\n速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n耗时: %.1f 秒   队列: %lu/%lu   满等: %lu\n块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
+  "NETUI_STATS_FMT": "%s\n%s\n文件: %s\n进度: %.2f / %.2f MiB (%.1f%%)\n速度: %.2f MiB/s  峰值: %.2f  均速: %.2f\n耗时: %.1fs  剩余: %s  队列:%lu/%lu 满:%lu\n块:%luK 缓冲:%luK  内存:用%.1f/剩%.1fM",
   "NETUI_PERF_FMT": "打点: 收%.2fs 写%.2fs 等%.2fs 刷%.2fs",
   "LOG_HEADER": "操作日志:",
 
@@ -183,7 +183,7 @@
   "CB_EMPTY_DIR": "当前目录没有子文件夹或文件\n按 [B] 返回上一级",
   "CB_INST_ACT_DEL": "装并删",
   "CB_INST_ACT": "安装",
-  "CB_INST_INFO_FMT": "%s(%s)  [%s]\n文件: %.30s\n进度: %.2f / %.2f MiB (%.1f%%)\n均速: %.2f MiB/s   耗时: %.1f 秒\n内存: 用%.1f/剩%.1f MiB  缓冲: %.2f MiB",
+  "CB_INST_INFO_FMT": "%s(%s)  [%s]\n文件: %.30s\n进度: %.2f / %.2f MiB (%.1f%%)\n均速: %.2f MiB/s  耗时: %.1fs  剩余: %s\n内存: 用%.1f/剩%.1f MiB  缓冲: %.2f MiB",
   "CB_DEG_LINE_FMT": "降级: %.46s",
   "CB_PERF_FMT": "打点: SD %.2fs  AM %.2fs  等 %.2fs  刷 %.2fs\n总耗时: %llu ms   已搬运块: %lu",
   "CB_HOLD_B_CANCEL": "[长按B] 取消安装",

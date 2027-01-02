@@ -228,13 +228,19 @@ static void cb_draw_install_ui(
     const char* stage, const char* name, bool delAfter,
     const char* modeTag, u64 off, u64 fsz, u64 t0, u64 now,
     u32 allocBytes, const fb_report_t* rep,
-    bool showPerf, u64 sdTicks, u64 amTicks, u64 waitTicks, u64 drawTicks, u32 blkCnt, int* botSync
+    bool showPerf, u64 sdTicks, u64 amTicks, u64 waitTicks, u64 drawTicks, u32 blkCnt
 ) {
+    if(!ui_frame_begin()) return;
     double sec = (now > t0) ? ((double)(now - t0) / 1000.0) : 0.001;
     u32 _mUsedB = 0, _mFreeB = 0; settings_get_heap_mem(&_mUsedB, &_mFreeB, NULL);
     double mUsed = (double)_mUsedB / 1048576.0;
     double mFree = (double)_mFreeB / 1048576.0;
     double bMib  = (double)allocBytes / 1048576.0;
+
+    char etaStr[16];
+    u64 rateBps = (now > t0 && off > 0) ? ((off * 1000ULL) / (now - t0)) : 0ULL;
+    if(fsz > off) font12_format_eta(fsz - off, rateBps, etaStr, sizeof(etaStr));
+    else snprintf(etaStr, sizeof(etaStr), "00:00");
 
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(18, 22, 30));
     fb_fill_rect(GFX_TOP, 0, 0, 400, 24, RGB8(124, 58, 237));
@@ -248,7 +254,7 @@ static void cb_draw_install_ui(
         name,
         (double)off / 1048576.0, (double)fsz / 1048576.0,
         fsz ? ((double)off * 100.0 / (double)fsz) : 0.0,
-        ((double)off / 1048576.0) / sec, sec,
+        ((double)off / 1048576.0) / sec, sec, etaStr,
         mUsed, mFree, bMib);
     int y = font12_draw_text(GFX_TOP, 14, 32, 372, RGB8(230, 236, 245), info);
 
@@ -275,21 +281,18 @@ static void cb_draw_install_ui(
     font12_draw_text(GFX_TOP, 14, 184, 372, RGB8(148, 163, 184), TR(STR_CB_HOLD_B_CANCEL));
     fb_draw_progress(GFX_TOP, 14, 204, 372, 20, fsz ? (float)off / (float)fsz : 0.0f,
         RGB8(52, 199, 89), RGB8(34, 40, 52), RGB8(90, 105, 130));
-    if(botSync && *botSync > 0) {
-        (*botSync)--;
-        fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
-        fb_fill_rect(GFX_BOTTOM, 10, 14, 300, 76, RGB8(26, 32, 46));
-        fb_draw_rect_outline(GFX_BOTTOM, 10, 14, 300, 76, RGB8(64, 78, 108));
-        char binfo[256];
-        snprintf(binfo, sizeof(binfo),
-            TR(STR_CB_BOT_INST_FMT),
-            modeTag, mUsed, mFree, bMib, showPerf ? TR(STR_VAL_ON) : TR(STR_VAL_OFF));
-        font12_draw_text(GFX_BOTTOM, 18, 22, 284, RGB8(215, 226, 240), binfo);
-        font12_draw_text(GFX_BOTTOM, 14, 112, 292, RGB8(148, 163, 184), TR(STR_CB_BOT_INST_HINT));
-    }
-    gfxFlushBuffers();
-    gfxSwapBuffers();
-    gspWaitForVBlank();
+
+    fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
+    fb_fill_rect(GFX_BOTTOM, 10, 14, 300, 76, RGB8(26, 32, 46));
+    fb_draw_rect_outline(GFX_BOTTOM, 10, 14, 300, 76, RGB8(64, 78, 108));
+    char binfo[256];
+    snprintf(binfo, sizeof(binfo),
+        TR(STR_CB_BOT_INST_FMT),
+        modeTag, mUsed, mFree, bMib, showPerf ? TR(STR_VAL_ON) : TR(STR_VAL_OFF));
+    font12_draw_text(GFX_BOTTOM, 18, 22, 284, RGB8(215, 226, 240), binfo);
+    font12_draw_text(GFX_BOTTOM, 14, 112, 292, RGB8(148, 163, 184), TR(STR_CB_BOT_INST_HINT));
+
+    ui_frame_end();
 }
 
 static bool cb_alloc_buffers(u8* bufs[5], u32 blkSz, int count) {
@@ -465,11 +468,10 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 perfDebug ? " DBG" : "");
 
             /* 进入搬运循环前先画 1 帧，确保不刷新模式下也有清晰起始提示 */
-            int instBotSync = 2;
             {
                 u64 dk0 = svcGetSystemTick();
                 cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), name, delAfter, modeTag, 0, fsz, t0, t0,
-                    allocBytes, &rep, perfDebug, syncReadTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt, &instBotSync);
+                    allocBytes, &rep, perfDebug, syncReadTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt);
                 drawTicks += (svcGetSystemTick() - dk0);
                 lastDraw = t0;
             }
@@ -502,7 +504,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                     }
                     u64 dk0 = svcGetSystemTick();
                     cb_draw_install_ui(TR(STR_CB_STAGE_INSTALLING), name, delAfter, modeTag, off, fsz, t0, now,
-                        allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt, &instBotSync);
+                        allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt);
                     drawTicks += (svcGetSystemTick() - dk0);
                 }
 
@@ -550,7 +552,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 const char* endStage = ok ? TR(STR_CB_STAGE_FINISHING) : (canceled ? TR(STR_CB_STAGE_CANCELED) : TR(STR_CB_STAGE_FAILED));
                 u64 dk0 = svcGetSystemTick();
                 cb_draw_install_ui(endStage, name, delAfter, modeTag, off, fsz, t0, now,
-                    allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt, &instBotSync);
+                    allocBytes, &rep, perfDebug, totalSdTicks, amWriteTicks, waitPfTicks, drawTicks, blkCnt);
                 drawTicks += (svcGetSystemTick() - dk0);
             }
 
@@ -634,14 +636,17 @@ static void cb_draw_bot_panel(cb_ctx_t* c) {
 }
 
 static bool cb_confirm(cb_ctx_t* c, const char* title, const char* name, u32 col) {
-    cb_draw_top_list(c);
-    cb_draw_bot_panel(c);
-    fb_fill_rect(GFX_BOTTOM, 16, 70, 288, 96, RGB8(30, 36, 50));
-    fb_draw_rect_outline(GFX_BOTTOM, 16, 70, 288, 96, col);
-    char msg[320]; snprintf(msg, sizeof(msg), TR(STR_CB_CONFIRM_FMT), title, name);
-    font12_draw_text(GFX_BOTTOM, 26, 82, 268, RGB8(255, 220, 220), msg);
-    gfxFlushBuffers();
-    gfxSwapBuffers();
+    if(ui_frame_begin()) {
+        cb_draw_top_list(c);
+        cb_draw_bot_panel(c);
+        /* Semi-transparent hardware dim backdrop */
+        fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGBA8(8, 12, 20, 175));
+        fb_fill_rect(GFX_BOTTOM, 16, 70, 288, 96, RGB8(30, 36, 50));
+        fb_draw_rect_outline(GFX_BOTTOM, 16, 70, 288, 96, col);
+        char msg[320]; snprintf(msg, sizeof(msg), TR(STR_CB_CONFIRM_FMT), title, name);
+        font12_draw_text(GFX_BOTTOM, 26, 82, 268, RGB8(255, 220, 220), msg);
+        ui_frame_end();
+    }
     while(aptMainLoop()) {
         hidScanInput(); u32 d = hidKeysDown();
         if(d & KEY_A) return true;
@@ -652,8 +657,6 @@ static bool cb_confirm(cb_ctx_t* c, const char* title, const char* name, u32 col
 }
 
 void cia_browser_run(void) {
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
     cb_ctx_t* c = (cb_ctx_t*)calloc(1, sizeof(cb_ctx_t));
     if(!c) return;
     if(R_FAILED(FSUSER_OpenArchive(&c->arch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) { free(c); return; }
@@ -676,7 +679,7 @@ void cia_browser_run(void) {
     { char initMsg[120]; snprintf(initMsg, sizeof(initMsg), TR(STR_CB_LOG_INIT_DIR_FMT), c->count, c->cwd); cb_log(c, initMsg); }
 
     hidScanInput(); hidKeysDown();
-    int topSync = 2, botSync = 2;
+    bool needDraw = true;
     u64 repTime = 0; u32 repKey = 0;
     while(aptMainLoop()) {
         hidScanInput(); u32 d = hidKeysDown(), held = hidKeysHeld();
@@ -686,20 +689,20 @@ void cia_browser_run(void) {
         else if(!(held & (KEY_UP | KEY_DOWN))) repKey = 0;
 
         if(d & KEY_START) break;
-        if(d & KEY_SELECT) { settings_menu_run(); cb_apply_arch_prio(c->arch); topSync = 2; botSync = 2; continue; }
+        if(d & KEY_SELECT) { settings_menu_run(); cb_apply_arch_prio(c->arch); needDraw = true; continue; }
         if(d & KEY_B) {
             cb_norm_cwd(c->cwd);
             if(strcmp(c->cwd, "/") == 0) break;
             char* sl = strrchr(c->cwd, '/');
             if(sl && sl != c->cwd) *sl = '\0'; else strcpy(c->cwd, "/");
-            cb_scan(c, 0); topSync = 2; botSync = 2;
+            cb_scan(c, 0); needDraw = true;
         }
         if(c->count > 0) {
             if(c->cur >= c->count) c->cur = c->count - 1;
-            if(d & KEY_UP) { c->cur = (c->cur - 1 + c->count) % c->count; topSync = 2; }
-            if(d & KEY_DOWN) { c->cur = (c->cur + 1) % c->count; topSync = 2; }
-            if(d & KEY_L) { c->cur = (c->cur > 10) ? c->cur - 10 : 0; topSync = 2; }
-            if(d & KEY_R) { c->cur = (c->cur + 10 < c->count) ? c->cur + 10 : c->count - 1; topSync = 2; }
+            if(d & KEY_UP) { c->cur = (c->cur - 1 + c->count) % c->count; needDraw = true; }
+            if(d & KEY_DOWN) { c->cur = (c->cur + 1) % c->count; needDraw = true; }
+            if(d & KEY_L) { c->cur = (c->cur > 10) ? c->cur - 10 : 0; needDraw = true; }
+            if(d & KEY_R) { c->cur = (c->cur + 10 < c->count) ? c->cur + 10 : c->count - 1; needDraw = true; }
             cb_entry_t* it = &c->items[c->cur];
             char full[600];
             cb_join_path(full, sizeof(full), c->cwd, it->name);
@@ -720,19 +723,17 @@ void cia_browser_run(void) {
                         snprintf(lm, sizeof(lm), TR(STR_CB_LOG_DIR_FMT), c->count, c->cwd);
                     }
                     cb_log(c, lm);
-                    topSync = 2; botSync = 2;
+                    needDraw = true;
                 } else if(isCia) {
-                    botSync = 2;
                     if(cb_confirm(c, TR(STR_CB_CONFIRM_INSTALL), it->name, RGB8(59, 130, 246))) {
                         char err[128] = {0}, lm[88];
                         bool ok = cb_install_one(c, full, it->name, false, err, sizeof(err));
                         snprintf(lm, sizeof(lm), ok ? TR(STR_CB_LOG_INSTALLED_FMT) : TR(STR_CB_LOG_FAIL_FMT), ok ? it->name : err);
                         cb_log(c, lm);
                     }
-                    topSync = 2; botSync = 2;
+                    needDraw = true;
                 }
             } else if((d & KEY_X) && isCia) {
-                botSync = 2;
                 if(cb_confirm(c, TR(STR_CB_CONFIRM_INST_DEL), it->name, RGB8(245, 158, 11))) {
                     char err[128] = {0}, lm[88];
                     bool ok = cb_install_one(c, full, it->name, true, err, sizeof(err));
@@ -740,9 +741,8 @@ void cia_browser_run(void) {
                     cb_log(c, lm);
                     if(ok) cb_scan(c, c->cur);
                 }
-                topSync = 2; botSync = 2;
+                needDraw = true;
             } else if(d & KEY_Y) {
-                botSync = 2;
                 int delIdx = c->cur;
                 if(cb_confirm(c, it->isDir ? TR(STR_CB_CONFIRM_DEL_DIR) : TR(STR_CB_CONFIRM_DEL_FILE), it->name, RGB8(239, 68, 68))) {
                     Result dr = it->isDir ? cb_del_dir_rec(c->arch, full) : cb_del_file(c->arch, full);
@@ -756,19 +756,20 @@ void cia_browser_run(void) {
                         cb_log(c, lm);
                     }
                 }
-                topSync = 2; botSync = 2;
+                needDraw = true;
             }
         }
-        if(topSync > 0 || botSync > 0) {
-            if(topSync > 0) { topSync--; cb_draw_top_list(c); }
-            if(botSync > 0) { botSync--; cb_draw_bot_panel(c); }
-            gfxFlushBuffers();
-            gfxSwapBuffers();
+        if(needDraw) {
+            needDraw = false;
+            if(ui_frame_begin()) {
+                cb_draw_top_list(c);
+                cb_draw_bot_panel(c);
+                ui_frame_end();
+            }
+        } else {
+            gspWaitForVBlank();
         }
-        gspWaitForVBlank();
     }
-    gfxSetDoubleBuffering(GFX_TOP, false);
-    gfxSetDoubleBuffering(GFX_BOTTOM, false);
     FSUSER_CloseArchive(c->arch);
     free(c);
 }

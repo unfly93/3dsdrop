@@ -99,7 +99,7 @@
   "SET_SYS_FMT": "Model: %s  CPU: 30%%\nHeap: Used %.1f / Free %.1f MiB",
   "SET_HINT": "[Up/Dn] Item  [Lt/Rt] Val  [L/R] Tab\n[Y] Reset Defaults   [A] Save (Stay)\n[B / SELECT] Back",
 
-  "NETUI_STATS_FMT": "%s\n%s\nFile: %s\nProg: %.2f / %.2f MiB (%.1f%%)\nSpd: %.2f MiB/s  Peak: %.2f  Avg: %.2f\nTime: %.1fs   Queue: %lu/%lu   Wait: %lu\nBlk:%luK Buf:%luK  RAM:U%.1f/F%.1fM",
+  "NETUI_STATS_FMT": "%s\n%s\nFile: %s\nProg: %.2f / %.2f MiB (%.1f%%)\nSpd: %.2f MiB/s  Peak: %.2f  Avg: %.2f\nTime: %.1fs  ETA: %s  Q:%lu/%lu  W:%lu\nBlk:%luK Buf:%luK  RAM:U%.1f/F%.1fM",
   "NETUI_PERF_FMT": "Tick: Rx%.2fs Wr%.2fs Wt%.2fs Dr%.2fs",
   "LOG_HEADER": "Activity Log:",
 
@@ -183,7 +183,7 @@
   "CB_EMPTY_DIR": "No files or folders here\nPress [B] to go up",
   "CB_INST_ACT_DEL": "Inst+Del",
   "CB_INST_ACT": "Install",
-  "CB_INST_INFO_FMT": "%s(%s)  [%s]\nFile: %.30s\nProg: %.2f / %.2f MiB (%.1f%%)\nAvg: %.2f MiB/s   Time: %.1fs\nRAM: U%.1f/F%.1f MiB  Buf: %.2f MiB",
+  "CB_INST_INFO_FMT": "%s(%s)  [%s]\nFile: %.30s\nProg: %.2f / %.2f MiB (%.1f%%)\nAvg: %.2f MiB/s  Time: %.1fs  ETA: %s\nRAM: U%.1f/F%.1f MiB  Buf: %.2f MiB",
   "CB_DEG_LINE_FMT": "Degrade: %.44s",
   "CB_PERF_FMT": "Tick: SD %.2fs  AM %.2fs  Wt %.2fs  Dr %.2fs\nTotal: %llu ms   Blocks: %lu",
   "CB_HOLD_B_CANCEL": "[Hold B] Cancel installation",

@@ -139,8 +139,6 @@ static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result sr
 int main(int argc, char* argv[]) {
     (void)argc; (void)argv;
     gfxInitDefault();
-    gfxSetDoubleBuffering(GFX_TOP, true);
-    gfxSetDoubleBuffering(GFX_BOTTOM, true);
     romfsInit();
     font12_init("romfs:/font12.bin");
     sound_init();
@@ -175,37 +173,38 @@ int main(int argc, char* argv[]) {
             else if(sel == 1) web_srv_run(ipStr);
             else if(sel == 2) cia_browser_run();
             else bridge_srv_run(ipStr);
-            gfxSetDoubleBuffering(GFX_TOP, true); gfxSetDoubleBuffering(GFX_BOTTOM, true);
             s_dashDirty = true; redraw = true; redrawTop = true;
         }
         if(osGetTime() - lastTick >= 5000) { refresh_local_net(ipStr, sizeof(ipStr), ssidStr, sizeof(ssidStr)); redrawTop = true; lastTick = osGetTime(); }
         if(redraw || redrawTop) {
             redraw = false; redrawTop = false;
-            draw_top_dashboard(ipStr, ssidStr, srvRes, sel);
+            if(ui_frame_begin()) {
+                draw_top_dashboard(ipStr, ssidStr, srvRes, sel);
 
-            fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
+                fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(20, 24, 34));
 
-            fb_fill_rect(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(37,99,235) : RGB8(32,39,54));
-            fb_draw_rect_outline(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(147,197,253) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 33, 264, RGB8(255,255,255), TR(STR_MENU_LOCALSEND));
+                fb_fill_rect(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(37,99,235) : RGB8(32,39,54));
+                fb_draw_rect_outline(GFX_BOTTOM, 18, 20, 284, 38, sel==0 ? RGB8(147,197,253) : RGB8(58,68,90));
+                font12_draw_text(GFX_BOTTOM, 28, 33, 264, RGB8(255,255,255), TR(STR_MENU_LOCALSEND));
 
-            fb_fill_rect(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(16,135,100) : RGB8(32,39,54));
-            fb_draw_rect_outline(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(110,231,183) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 77, 264, RGB8(255,255,255), TR(STR_MENU_WEB));
+                fb_fill_rect(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(16,135,100) : RGB8(32,39,54));
+                fb_draw_rect_outline(GFX_BOTTOM, 18, 64, 284, 38, sel==1 ? RGB8(110,231,183) : RGB8(58,68,90));
+                font12_draw_text(GFX_BOTTOM, 28, 77, 264, RGB8(255,255,255), TR(STR_MENU_WEB));
 
-            fb_fill_rect(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(124,58,237) : RGB8(32,39,54));
-            fb_draw_rect_outline(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(196,181,253) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 121, 264, RGB8(255,255,255), TR(STR_MENU_BROWSER));
+                fb_fill_rect(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(124,58,237) : RGB8(32,39,54));
+                fb_draw_rect_outline(GFX_BOTTOM, 18, 108, 284, 38, sel==2 ? RGB8(196,181,253) : RGB8(58,68,90));
+                font12_draw_text(GFX_BOTTOM, 28, 121, 264, RGB8(255,255,255), TR(STR_MENU_BROWSER));
 
-            fb_fill_rect(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(180,83,9) : RGB8(32,39,54));
-            fb_draw_rect_outline(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(253,186,116) : RGB8(58,68,90));
-            font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), TR(STR_MENU_BRIDGE));
+                fb_fill_rect(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(180,83,9) : RGB8(32,39,54));
+                fb_draw_rect_outline(GFX_BOTTOM, 18, 152, 284, 38, sel==3 ? RGB8(253,186,116) : RGB8(58,68,90));
+                font12_draw_text(GFX_BOTTOM, 28, 165, 264, RGB8(255,255,255), TR(STR_MENU_BRIDGE));
 
-            font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), TR(STR_MENU_HINT));
-            gfxFlushBuffers();
-            gfxSwapBuffers();
+                font12_draw_text(GFX_BOTTOM, 18, 206, 284, RGB8(148,163,184), TR(STR_MENU_HINT));
+                ui_frame_end();
+            }
+        } else {
+            gspWaitForVBlank();
         }
-        gspWaitForVBlank();
     }
 
     if(s_socOk) socExit();

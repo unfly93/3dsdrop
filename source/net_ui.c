@@ -37,6 +37,19 @@ void net_ui_draw_top(const char* title, u32 headerCol,
     u64 now = osGetTime();
     u64 showMs = (tele->active && startMs > 0 && now >= startMs) ? (now - startMs) : elapsedMs;
 
+    char etaStr[16];
+    u64 etaRate = tele->bytesPerSec ? (u64)tele->bytesPerSec : (u64)avgBps;
+    if(etaRate == 0 && tele->active && showMs > 0 && tele->processed > 0) {
+        etaRate = (tele->processed * 1000ULL) / showMs;
+    }
+    if(tele->active && tele->total > tele->processed) {
+        font12_format_eta(tele->total - tele->processed, etaRate, etaStr, sizeof(etaStr));
+    } else if(!tele->active && tele->total > 0 && tele->processed >= tele->total) {
+        snprintf(etaStr, sizeof(etaStr), "00:00");
+    } else {
+        snprintf(etaStr, sizeof(etaStr), "--:--");
+    }
+
     char t[1024];
     int n = snprintf(t, sizeof(t),
         TR(STR_NETUI_STATS_FMT),
@@ -45,7 +58,7 @@ void net_ui_draw_top(const char* title, u32 headerCol,
         tele->processed / 1048576.0, tele->total / 1048576.0,
         tele->total ? (tele->processed * 100.0 / tele->total) : 0.0,
         tele->bytesPerSec / 1048576.0, peakBps / 1048576.0, avgBps / 1048576.0,
-        showMs / 1000.0,
+        showMs / 1000.0, etaStr,
         (unsigned long)tele->queueUsed, (unsigned long)tele->queueSlots, (unsigned long)tele->waitFullCount,
         (unsigned long)(te_get_block_size() / 1024), (unsigned long)(te_get_sock_buf_size() / 1024),
         hu / 1048576.0, hf / 1048576.0);
