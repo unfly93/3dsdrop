@@ -1,3 +1,6 @@
 [submodule "third_party/ctr-i18n"]
 	path = third_party/ctr-i18n
 	url = https://github.com/unfly93/ctr-i18n.git
+[submodule "third_party/ctr-font12"]
+	path = third_party/ctr-font12
+	url = https://github.com/unfly93/ctr-font12.git
