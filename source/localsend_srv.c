@@ -247,11 +247,6 @@ static void handle_client(ls_ctx_t* c, int sock) {
         if(ok && c->batchPending > 0) c->batchPending--; else if(!ok) c->batchPending = 0;
         c->batchLastMs = osGetTime();
         c->elapsedMs = (u32)(osGetTime() - c->startMs);
-        if(!ok && !isCia) {
-            char delPath[512];
-            snprintf(delPath, sizeof(delPath), "%s/%s", c->saveDir, target->name);
-            remove(delPath);
-        }
         free(rxBuf);
         char lmsg[88];
         if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_DEGRADE_FMT), c->tele.degradeReport); ls_log(c, lmsg); }

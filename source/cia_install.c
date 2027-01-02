@@ -1,4 +1,5 @@
 #include "cia_install.h"
+#include "ctr_err.h"
 #include <curl/curl.h>
 #include <stdio.h>
 #include <string.h>
@@ -41,6 +42,10 @@ FS_MediaType cia_get_destination(u64 titleId) {
 }
 
 Result cia_prepare_and_start(const u8* hdrBuf, size_t hdrSize, u64* outTitleId, Handle* outHandle, char* errOut, size_t errSize) {
+    return cia_prepare_and_start_ex(hdrBuf, hdrSize, 0, outTitleId, outHandle, errOut, errSize);
+}
+
+Result cia_prepare_and_start_ex(const u8* hdrBuf, size_t hdrSize, u64 expectedSize, u64* outTitleId, Handle* outHandle, char* errOut, size_t errSize) {
     u64 tid = 0;
     Result res = cia_parse_title_id(&tid, hdrBuf, hdrSize);
     if(R_FAILED(res)) { snprintf(errOut, errSize, "Invalid CIA hdr (%ld)", (long)res); return res; }
@@ -51,9 +56,12 @@ Result cia_prepare_and_start(const u8* hdrBuf, size_t hdrSize, u64* outTitleId, 
         AM_DeleteTicket(tid);
         if(dest == MEDIATYPE_SD) AM_QueryAvailableExternalTitleDatabase(NULL);
     }
+    if(dest == MEDIATYPE_SD && expectedSize > 0) {
+        if(!ctr_check_sd_space(expectedSize, errOut, errSize)) return -6;
+    }
     Handle h = 0;
     res = AM_StartCiaInstall(dest, &h);
-    if(R_FAILED(res)) { snprintf(errOut, errSize, "AM_StartCiaInstall: 0x%08lX", (unsigned long)res); return res; }
+    if(R_FAILED(res)) { ctr_err_format(res, "AM_Start", errOut, errSize); return res; }
     *outTitleId = tid; *outHandle = h;
     return 0;
 }
@@ -116,7 +124,7 @@ static void dl_import_seed(u64 tid) {
 
 Result cia_finish_and_seed(Handle h, u64 tid, char* errOut, size_t errSize) {
     Result res = AM_FinishCiaInstall(h);
-    if(R_FAILED(res)) { AM_CancelCIAInstall(h); snprintf(errOut, errSize, "AM_Finish: 0x%08lX", (unsigned long)res); return res; }
+    if(R_FAILED(res)) { AM_CancelCIAInstall(h); ctr_err_format(res, "AM_Finish", errOut, errSize); return res; }
     dl_import_seed(tid);
     if(tid == 0x0004013800000002ULL || tid == 0x0004013820000002ULL) AM_InstallFirm(tid);
     return 0;

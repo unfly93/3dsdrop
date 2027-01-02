@@ -6,6 +6,7 @@
 #include "cia_browser.h"
 #include "web_srv.h"
 #include "settings.h"
+#include "dir_picker.h"
 #include <3ds.h>
 #include <arpa/inet.h>
 #include <malloc.h>
@@ -87,18 +88,6 @@ static void refresh_local_net(char* ipStr, size_t ipSz, char* ssidStr, size_t ss
     }
 }
 
-static void load_default_dir(char* out, size_t sz) {
-    snprintf(out, sz, "sdmc:/LocalSend");
-    FILE* fp = fopen("sdmc:/3ds/localsend3ds_dir.txt", "r");
-    if(fp) {
-        char buf[256] = {0};
-        if(fgets(buf, sizeof(buf), fp)) {
-            char* nl = strpbrk(buf, "\r\n"); if(nl) *nl = '\0';
-            if(buf[0]) snprintf(out, sz, "%s", buf);
-        }
-        fclose(fp);
-    }
-}
 static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result srvRes, int sel) {
     static double totG = 0, freeG = 0, usedG = 0;
     static float ratio = 0.0f;
@@ -111,7 +100,7 @@ static void draw_top_dashboard(const char* ipStr, const char* ssidStr, Result sr
             freeG = ((double)ri.freeClusters * ri.clusterSize) / 1073741824.0;
             usedG = totG - freeG; ratio = (float)(usedG / totG);
         }
-        load_default_dir(defDir, sizeof(defDir));
+        dir_picker_load_current(defDir, sizeof(defDir));
     }
     bool online = (strcmp(ipStr, "0.0.0.0") != 0);
     fb_fill_rect(GFX_TOP, 0, 0, 400, 240, RGB8(16, 20, 28));

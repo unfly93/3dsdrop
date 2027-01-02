@@ -37,6 +37,9 @@ typedef struct {
     u64 ciaTitleId;
     Handle dstHandle;
     FS_Archive sdmcArchive;
+    char finalSdPath[512];
+    char partSdPath[528];
+    bool usingPartFile;
     u64 writeOffset;
     char errDetail[160];
 

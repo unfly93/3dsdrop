@@ -1,6 +1,7 @@
 #include "transfer_engine.h"
 #include "app_i18n.h"
 #include "cia_install.h"
+#include "ctr_err.h"
 #include "settings.h"
 #include <errno.h>
 #include <fcntl.h>
@@ -122,7 +123,7 @@ static bool write_block_sync(te_session_t* s, const u8* data, u32 len) {
         Result res = FSFILE_Write(s->dstHandle, &w, s->writeOffset + done, data + done, len - done, 0);
         if(s->tele) s->tele->writeTicks += (svcGetSystemTick() - _wk0);
         if(R_FAILED(res) || w == 0) {
-            snprintf(s->errDetail, sizeof(s->errDetail), "FSFILE_Write: 0x%08lX", (unsigned long)res);
+            ctr_err_format(res, TR(STR_ERR_WRITE_PREFIX), s->errDetail, sizeof(s->errDetail));
             return false;
         }
         done += w;
@@ -236,21 +237,32 @@ bool te_session_begin_ex(te_session_t* s, te_telemetry_t* tele, const char* relN
     }
 
     if(s->isCia) {
-        if(R_FAILED(cia_prepare_and_start(initBlock, initLen, &s->ciaTitleId, &s->dstHandle, errOut, errSize))) {
+        if(R_FAILED(cia_prepare_and_start_ex(initBlock, initLen, totalSize, &s->ciaTitleId, &s->dstHandle, errOut, errSize))) {
             te_session_end(s, false, totalSize, errOut, errSize); return false;
         }
     } else {
+        if(totalSize > 0 && !ctr_check_sd_space(totalSize, errOut, errSize)) {
+            te_session_end(s, false, totalSize, errOut, errSize); return false;
+        }
         Result res = FSUSER_OpenArchive(&s->sdmcArchive, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""));
-        if(R_FAILED(res)) { snprintf(errOut, errSize, "OpenArch: 0x%08lX", (unsigned long)res); te_session_end(s, false, totalSize, errOut, errSize); return false; }
+        if(R_FAILED(res)) { ctr_err_format(res, TR(STR_ERR_OPEN_PREFIX), errOut, errSize); te_session_end(s, false, totalSize, errOut, errSize); return false; }
         FSUSER_SetArchivePriority(s->sdmcArchive, (u32)-16);
         const char* base = (strncmp(saveDir, "sdmc:", 5) == 0) ? saveDir + 5 : saveDir;
-        char sdPath[512];
-        snprintf(sdPath, sizeof(sdPath), (base[0]=='\0' || strcmp(base,"/")==0) ? "/%s" : "%s/%s", (base[0]=='\0' || strcmp(base,"/")==0) ? relName : base, relName);
+        snprintf(s->finalSdPath, sizeof(s->finalSdPath), (base[0]=='\0' || strcmp(base,"/")==0) ? "/%s" : "%s/%s", (base[0]=='\0' || strcmp(base,"/")==0) ? relName : base, relName);
+        if(strlen(s->finalSdPath) + 5 < 510) {
+            snprintf(s->partSdPath, sizeof(s->partSdPath), "%s.part", s->finalSdPath);
+            s->usingPartFile = true;
+        } else {
+            snprintf(s->partSdPath, sizeof(s->partSdPath), "%s", s->finalSdPath);
+            s->usingPartFile = false;
+        }
         u16 u16buf[512]; FS_Path fsp;
-        if(R_FAILED(res = ensure_parent_dirs(s->sdmcArchive, sdPath)) ||
-           R_FAILED(res = make_utf16_path(&fsp, u16buf, 512, sdPath)) ||
+        if(R_FAILED(res = ensure_parent_dirs(s->sdmcArchive, s->partSdPath)) ||
+           R_FAILED(res = make_utf16_path(&fsp, u16buf, 512, s->partSdPath)) ||
            R_FAILED(res = FSUSER_OpenFile(&s->dstHandle, s->sdmcArchive, fsp, FS_OPEN_WRITE | FS_OPEN_CREATE, 0))) {
-            snprintf(errOut, errSize, "OpenFile: 0x%08lX", (unsigned long)res); te_session_end(s, false, totalSize, errOut, errSize); return false;
+            ctr_err_format(res, TR(STR_ERR_OPEN_PREFIX), errOut, errSize);
+            s->partSdPath[0] = '\0';
+            te_session_end(s, false, totalSize, errOut, errSize); return false;
         }
         FSFILE_SetSize(s->dstHandle, 0);
         FSFILE_SetPriority(s->dstHandle, (u32)-16);
@@ -393,7 +405,40 @@ bool te_session_end(te_session_t* s, bool ok, u64 expectedTotal, char* errOut, s
         else AM_CancelCIAInstall(s->dstHandle);
         s->dstHandle = 0;
     } else {
-        if(s->dstHandle) { Result cr = FSFILE_Close(s->dstHandle); s->dstHandle = 0; if(ok && R_FAILED(cr)) { ok = false; snprintf(errOut, errSize, "Close: 0x%08lX", (unsigned long)cr); } }
+        if(s->dstHandle) {
+            Result cr = FSFILE_Close(s->dstHandle);
+            s->dstHandle = 0;
+            if(ok && R_FAILED(cr)) {
+                ok = false;
+                ctr_err_format(cr, TR(STR_ERR_CLOSE_PREFIX), errOut, errSize);
+            }
+        }
+        if(s->sdmcArchive && s->partSdPath[0]) {
+            u16 u1[512], u2[512];
+            FS_Path fPart, fFinal;
+            bool partValid = R_SUCCEEDED(make_utf16_path(&fPart, u1, 512, s->partSdPath));
+            if(s->usingPartFile) {
+                if(ok) {
+                    if(partValid && R_SUCCEEDED(make_utf16_path(&fFinal, u2, 512, s->finalSdPath))) {
+                        FSUSER_DeleteFile(s->sdmcArchive, fFinal);
+                        Result rr = FSUSER_RenameFile(s->sdmcArchive, fPart, s->sdmcArchive, fFinal);
+                        if(R_FAILED(rr)) {
+                            ok = false;
+                            ctr_err_format(rr, TR(STR_ERR_RENAME_PREFIX), errOut, errSize);
+                            FSUSER_DeleteFile(s->sdmcArchive, fPart);
+                        }
+                    } else {
+                        ok = false;
+                        if(partValid) FSUSER_DeleteFile(s->sdmcArchive, fPart);
+                    }
+                } else if(partValid) {
+                    FSUSER_DeleteFile(s->sdmcArchive, fPart);
+                }
+            } else if(!ok && partValid) {
+                FSUSER_DeleteFile(s->sdmcArchive, fPart);
+            }
+            s->partSdPath[0] = '\0';
+        }
         if(s->sdmcArchive) { FSUSER_CloseArchive(s->sdmcArchive); s->sdmcArchive = 0; }
         if(ok && s->tele) s->tele->savedCount++;
     }

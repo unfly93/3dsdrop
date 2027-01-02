@@ -1,6 +1,8 @@
 #include "cia_browser.h"
 #include "app_i18n.h"
 #include "cia_install.h"
+#include "ctr_err.h"
+#include "dir_picker.h"
 #include "font12.h"
 #include "sound.h"
 #include "settings.h"
@@ -10,13 +12,15 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define CB_MAX_ENTRIES 256
-#define CB_BUF_SIZE (1024 * 1024)
+#define CB_INIT_CAP    256
+#define CB_MAX_ENTRIES 4096
+#define CB_BUF_SIZE    (1024 * 1024)
 
 typedef struct { char name[256]; bool isDir; u64 size; } cb_entry_t;
 typedef struct {
     FS_Archive arch; char cwd[512];
-    cb_entry_t items[CB_MAX_ENTRIES]; int count, cur;
+    cb_entry_t* items; int count, cap, cur;
+    bool truncated;
     char logs[10][120]; int logCnt;
 } cb_ctx_t;
 
@@ -87,33 +91,52 @@ static Result cb_scan_ex(cb_ctx_t* c, int keepCur) {
     if(R_FAILED(pr)) return pr;
     Result dr = FSUSER_OpenDirectory(&dh, c->arch, fsp);
     if(R_FAILED(dr)) return dr;
-    cb_entry_t* tmp = (cb_entry_t*)malloc(sizeof(cb_entry_t) * CB_MAX_ENTRIES);
+    int tmpCap = CB_INIT_CAP;
+    cb_entry_t* tmp = (cb_entry_t*)malloc(sizeof(cb_entry_t) * (size_t)tmpCap);
     if(!tmp) {
         FSDIR_Close(dh);
         return -1;
     }
     int nCnt = 0;
-    FS_DirectoryEntry ents[8]; u32 cnt = 0;
-    while(nCnt < CB_MAX_ENTRIES && R_SUCCEEDED(FSDIR_Read(dh, &cnt, 8, ents)) && cnt > 0) {
-        for(u32 i = 0; i < cnt && nCnt < CB_MAX_ENTRIES; i++) {
+    bool trunc = false;
+    FS_DirectoryEntry ents[32]; u32 cnt = 0;
+    while(R_SUCCEEDED(FSDIR_Read(dh, &cnt, 32, ents)) && cnt > 0) {
+        for(u32 i = 0; i < cnt; i++) {
             char nm[256] = {0};
             ssize_t l = utf16_to_utf8((uint8_t*)nm, ents[i].name, sizeof(nm) - 1);
             if(l <= 0) continue;
             nm[l] = '\0';
             if(strcmp(nm, ".") == 0 || strcmp(nm, "..") == 0) continue;
+            if(nCnt >= CB_MAX_ENTRIES) {
+                trunc = true;
+                break;
+            }
+            if(nCnt >= tmpCap) {
+                int newCap = tmpCap * 2;
+                if(newCap > CB_MAX_ENTRIES) newCap = CB_MAX_ENTRIES;
+                cb_entry_t* grown = (cb_entry_t*)realloc(tmp, sizeof(cb_entry_t) * (size_t)newCap);
+                if(!grown) {
+                    trunc = true;
+                    break;
+                }
+                tmp = grown;
+                tmpCap = newCap;
+            }
             bool dir = (ents[i].attributes & FS_ATTRIBUTE_DIRECTORY) != 0;
             snprintf(tmp[nCnt].name, 256, "%s", nm);
             tmp[nCnt].isDir = dir;
             tmp[nCnt].size = ents[i].fileSize;
             nCnt++;
         }
+        if(trunc) break;
     }
     FSDIR_Close(dh);
     if(nCnt > 1) qsort(tmp, (size_t)nCnt, sizeof(cb_entry_t), cb_cmp);
-    memcpy(c->items, tmp, sizeof(cb_entry_t) * (size_t)nCnt);
-    free(tmp);
-
+    free(c->items);
+    c->items = tmp;
+    c->cap = tmpCap;
     c->count = nCnt;
+    c->truncated = trunc;
     if(nCnt <= 0) c->cur = 0;
     else if(keepCur < 0) c->cur = 0;
     else if(keepCur >= nCnt) c->cur = nCnt - 1;
@@ -423,7 +446,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
         syncReadTicks += (svcGetSystemTick() - rk0);
 
         if(R_SUCCEEDED(rFirst) && curGot > 0 &&
-           R_SUCCEEDED(cia_prepare_and_start(bufs[0], curGot, &tid, &amh, err, errSz))) {
+           R_SUCCEEDED(cia_prepare_and_start_ex(bufs[0], curGot, fsz, &tid, &amh, err, errSz))) {
             ok = true;
             t0 = osGetTime();
 
@@ -488,7 +511,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 Result wRes = FSFILE_Write(amh, &wr, off, bufs[curSlot], curGot, 0);
                 amWriteTicks += (svcGetSystemTick() - wk0);
                 if(R_FAILED(wRes) || wr != curGot) {
-                    ok = false; snprintf(err, errSz, TR(STR_CB_ERR_WRITE_FMT), (unsigned long)wRes); break;
+                    ok = false; ctr_err_format(wRes, TR(STR_ERR_WRITE_PREFIX), err, errSz); break;
                 }
                 off += wr;
                 blkCnt++;
@@ -527,7 +550,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                         /* inUse 保持不变：该槽位从队列转为主线程持有 */
                     } else {
                         ok = false;
-                        snprintf(err, errSz, TR(STR_CB_ERR_PF_FMT), (unsigned long)pf.readRes);
+                        ctr_err_format(pf.readRes, TR(STR_ERR_PF_PREFIX), err, errSz);
                     }
                     LightLock_Unlock(&pf.lock);
                     waitPfTicks += (svcGetSystemTick() - lk0);
@@ -538,7 +561,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                     Result rr = FSFILE_Read(fh, &curGot, off, bufs[curSlot], want);
                     syncReadTicks += (svcGetSystemTick() - rk);
                     if(R_FAILED(rr) || curGot == 0) {
-                        ok = false; snprintf(err, errSz, TR(STR_CB_ERR_READ_FMT), (unsigned long)rr); break;
+                        ok = false; ctr_err_format(rr, TR(STR_ERR_READ_PREFIX), err, errSz); break;
                     }
                 }
             }
@@ -580,7 +603,7 @@ static bool cb_install_one(cb_ctx_t* c, const char* fullPath, const char* name, 
                 cb_log(c, pmsg);
             }
         } else if(!err[0]) {
-            snprintf(err, errSz, TR(STR_CB_ERR_FIRST_READ_FMT), (unsigned long)rFirst);
+            ctr_err_format(rFirst, TR(STR_ERR_FIRST_READ_PREFIX), err, errSz);
         }
     } else {
         snprintf(err, errSz, "%s", TR(STR_CB_ERR_OPEN));
@@ -615,7 +638,7 @@ static void cb_draw_top_list(cb_ctx_t* c) {
 static void cb_draw_bot_panel(cb_ctx_t* c) {
     fb_fill_rect(GFX_BOTTOM, 0, 0, 320, 240, RGB8(22, 26, 36));
     char pathHdr[128];
-    snprintf(pathHdr, sizeof(pathHdr), TR(STR_CB_PATH_FMT), c->cwd, c->count);
+    snprintf(pathHdr, sizeof(pathHdr), c->truncated ? TR(STR_CB_PATH_TRUNC_FMT) : TR(STR_CB_PATH_FMT), c->cwd, c->count);
     font12_draw_text(GFX_BOTTOM, 10, 6, 300, RGB8(147, 197, 253), pathHdr);
 
     u32 _mUsedB = 0, _mFreeB = 0; settings_get_heap_mem(&_mUsedB, &_mFreeB, NULL);
@@ -663,15 +686,11 @@ void cia_browser_run(void) {
     cb_apply_arch_prio(c->arch);
 
     snprintf(c->cwd, sizeof(c->cwd), "/");
-    FILE* fp = fopen("sdmc:/3ds/localsend3ds_dir.txt", "r");
-    if(fp) {
-        char buf[256] = {0};
-        if(fgets(buf, sizeof(buf), fp)) {
-            char* nl = strpbrk(buf, "\r\n"); if(nl) *nl = '\0';
-            const char* p = (strncmp(buf, "sdmc:", 5) == 0) ? buf + 5 : buf;
-            if(p[0] == '/') snprintf(c->cwd, sizeof(c->cwd), "%s", p);
-        }
-        fclose(fp);
+    {
+        char defDir[256] = {0};
+        dir_picker_load_current(defDir, sizeof(defDir));
+        const char* p = (strncmp(defDir, "sdmc:", 5) == 0) ? defDir + 5 : defDir;
+        if(p[0] == '/') snprintf(c->cwd, sizeof(c->cwd), "%s", p);
     }
     cb_norm_cwd(c->cwd);
     cb_scan(c, 0);
@@ -771,5 +790,6 @@ void cia_browser_run(void) {
         }
     }
     FSUSER_CloseArchive(c->arch);
+    free(c->items);
     free(c);
 }

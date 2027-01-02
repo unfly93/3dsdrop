@@ -227,5 +227,23 @@
   "CB_LOG_INSTALLED_FMT": "[已安装] %.60s",
   "CB_LOG_INST_DEL_FMT": "[装并删] %.60s",
   "CB_LOG_FAIL_FMT": "[失败] %s",
-  "CB_LOG_DEL_ERR_FMT": "[删失败 %08lX] %s"
+  "CB_LOG_DEL_ERR_FMT": "[删失败 %08lX] %s",
+  "CB_PATH_TRUNC_FMT": "路径: %.34s (%d+项)",
+
+  "ERR_NO_SPACE": "SD卡空间不足",
+  "ERR_BAD_SIG": "CIA签名或校验无效",
+  "ERR_BAD_CIA": "CIA损坏或格式无效",
+  "ERR_ALREADY_EXISTS": "目标已存在",
+  "ERR_NOT_FOUND": "文件或路径不存在",
+  "ERR_WRITE_PROT": "SD卡写保护或被占用",
+  "ERR_NO_PERM": "权限受限",
+  "ERR_OOM": "内存不足",
+  "ERR_SD_SPACE_FMT": "SD空间不足(需%.1fM/剩%.1fM)",
+  "ERR_WRITE_PREFIX": "写入失败",
+  "ERR_READ_PREFIX": "读取失败",
+  "ERR_PF_PREFIX": "预读失败",
+  "ERR_FIRST_READ_PREFIX": "首块读取失败",
+  "ERR_OPEN_PREFIX": "打开失败",
+  "ERR_CLOSE_PREFIX": "关闭失败",
+  "ERR_RENAME_PREFIX": "落盘改名失败"
 }

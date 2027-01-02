@@ -227,5 +227,23 @@
   "CB_LOG_INSTALLED_FMT": "[Installed] %.60s",
   "CB_LOG_INST_DEL_FMT": "[Inst+Del] %.60s",
   "CB_LOG_FAIL_FMT": "[Fail] %s",
-  "CB_LOG_DEL_ERR_FMT": "[DelErr %08lX] %s"
+  "CB_LOG_DEL_ERR_FMT": "[DelErr %08lX] %s",
+  "CB_PATH_TRUNC_FMT": "Path: %.34s (%d+)",
+
+  "ERR_NO_SPACE": "SD space full",
+  "ERR_BAD_SIG": "Invalid CIA signature",
+  "ERR_BAD_CIA": "Corrupt/invalid CIA",
+  "ERR_ALREADY_EXISTS": "Already exists",
+  "ERR_NOT_FOUND": "Not found",
+  "ERR_WRITE_PROT": "Write protected",
+  "ERR_NO_PERM": "Permission denied",
+  "ERR_OOM": "Out of memory",
+  "ERR_SD_SPACE_FMT": "SD full (need %.1fM, free %.1fM)",
+  "ERR_WRITE_PREFIX": "Write err",
+  "ERR_READ_PREFIX": "Read err",
+  "ERR_PF_PREFIX": "Prefetch err",
+  "ERR_FIRST_READ_PREFIX": "First read err",
+  "ERR_OPEN_PREFIX": "Open err",
+  "ERR_CLOSE_PREFIX": "Close err",
+  "ERR_RENAME_PREFIX": "Finalize err"
 }

@@ -1,6 +1,7 @@
 #include "web_srv.h"
 #include "app_i18n.h"
 #include "cia_install.h"
+#include "version.h"
 #include "font12.h"
 #include "transfer_engine.h"
 #include "net_ui.h"
@@ -19,8 +20,9 @@
 #include <unistd.h>
 
 #define WEB_PORT 8080
-#define WEB_SEND_CHUNK (16 * 1024)
+#define WEB_SEND_CHUNK (32 * 1024)
 #define WEB_FIRST_BYTE_MS 1500
+#define WEB_KEEPALIVE_MS 15000
 #define WEB_IDLE_MS 30000
 
 typedef struct {
@@ -165,7 +167,33 @@ static void san_sd(const char* in, char* out, size_t sz) {
     snprintf(out, sz, "%s", tmp);
 }
 
-static void send_r_ex(web_ctx_t* c, int sock, int code, const char* st, const char* ct, const void* body, size_t blen, bool keepAlive) {
+static bool sock_wait_keepalive(int clientSock, int listenSock, int timeoutMs, volatile bool* running) {
+    u64 start = osGetTime();
+    while(*running) {
+        u64 el = osGetTime() - start;
+        if(el >= (u64)timeoutMs) return false;
+        int w = 50;
+        int rem = (int)((u64)timeoutMs - el);
+        if(rem < w) w = rem;
+        struct pollfd pfds[2];
+        int nfds = 1;
+        pfds[0].fd = clientSock; pfds[0].events = POLLIN; pfds[0].revents = 0;
+        if(listenSock >= 0) {
+            pfds[1].fd = listenSock; pfds[1].events = POLLIN; pfds[1].revents = 0;
+            nfds = 2;
+        }
+        int r = poll(pfds, (nfds_t)nfds, w);
+        if(r > 0) {
+            if(pfds[0].revents & (POLLIN | POLLHUP | POLLERR)) return true;
+            if(nfds == 2 && (pfds[1].revents & POLLIN)) return false;
+        } else if(r < 0 && errno != EINTR) {
+            return false;
+        }
+    }
+    return false;
+}
+
+static bool send_r_ex(web_ctx_t* c, int sock, int code, const char* st, const char* ct, const void* body, size_t blen, bool keepAlive) {
     char h[512];
     int n = snprintf(h, sizeof(h),
         "HTTP/1.1 %d %s\r\n"
@@ -175,41 +203,45 @@ static void send_r_ex(web_ctx_t* c, int sock, int code, const char* st, const ch
         "%s\r\n",
         code, st, ct, (unsigned)blen,
         keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n" : "Connection: close\r\n");
-    if(n > 0 && sock_send_all(sock, h, (size_t)n, &c->running, NULL)) {
-        if(body && blen > 0) sock_send_all(sock, body, blen, &c->running, NULL);
-    }
+    if(n <= 0 || !sock_send_all(sock, h, (size_t)n, &c->running, NULL)) return false;
+    if(body && blen > 0 && !sock_send_all(sock, body, blen, &c->running, NULL)) return false;
+    return true;
 }
 
-static void send_r(web_ctx_t* c, int sock, int code, const char* st, const char* ct, const void* body, size_t blen) {
-    send_r_ex(c, sock, code, st, ct, body, blen, false);
-}
-
-static void send_romfs(web_ctx_t* c, int sock, const char* path, const char* ct, bool cache) {
+static bool send_romfs(web_ctx_t* c, int sock, const char* path, const char* ct, bool cache, bool keepAlive) {
     FILE* fp = fopen(path, "rb");
-    if(!fp) { send_r(c, sock, 404, "Not Found", "text/plain", "Not Found", 9); return; }
+    if(!fp) { send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive); return true; }
     fseek(fp, 0, SEEK_END);
     long sz = ftell(fp);
     fseek(fp, 0, SEEK_SET);
-    if(sz < 0) { fclose(fp); send_r(c, sock, 500, "Error", "text/plain", "Err", 3); return; }
+    if(sz < 0) { fclose(fp); send_r_ex(c, sock, 500, "Error", "text/plain", "Err", 3, false); return false; }
     char h[512];
     int n = snprintf(h, sizeof(h),
         "HTTP/1.1 200 OK\r\n"
         "Content-Type: %s\r\n"
         "Content-Length: %ld\r\n"
         "Cache-Control: %s\r\n"
-        "Connection: close\r\n\r\n",
-        ct, sz, cache ? "max-age=3600" : "no-store");
-    if(n > 0 && sock_send_all(sock, h, (size_t)n, &c->running, NULL)) {
-        u8* buf = (u8*)malloc(16 * 1024);
+        "%s\r\n",
+        ct, sz, cache ? "max-age=3600" : "no-store",
+        keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n" : "Connection: close\r\n");
+    bool ok = (n > 0 && sock_send_all(sock, h, (size_t)n, &c->running, NULL));
+    if(ok) {
+        u8* buf = (u8*)malloc(32 * 1024);
         if(buf) {
             size_t r;
-            while(c->running && (r = fread(buf, 1, 16 * 1024, fp)) > 0) {
-                if(!sock_send_all(sock, buf, r, &c->running, NULL)) break;
+            long sent = 0;
+            while(c->running && (r = fread(buf, 1, 32 * 1024, fp)) > 0) {
+                if(!sock_send_all(sock, buf, r, &c->running, NULL)) { ok = false; break; }
+                sent += (long)r;
             }
+            if(sent != sz) ok = false;
             free(buf);
+        } else {
+            ok = false;
         }
     }
     fclose(fp);
+    return ok;
 }
 
 static Result make_u16(FS_Path* fsp, u16* buf, size_t cap, const char* utf8) {
@@ -227,6 +259,7 @@ static Result make_u16(FS_Path* fsp, u16* buf, size_t cap, const char* utf8) {
 static void handle_web(web_ctx_t* c, int sock) {
     te_configure_client_socket(sock);
     for(int ka = 0; ka < 100 && c->running; ka++) {
+    if(ka > 0 && !sock_wait_keepalive(sock, c->tcpSock, WEB_KEEPALIVE_MS, &c->running)) break;
     char hdr[4096];
     int hdrLen = 0;
     char* bodyStart = NULL;
@@ -245,8 +278,8 @@ static void handle_web(web_ctx_t* c, int sock) {
     int hdrBytes = (int)(bodyStart - hdr) + 4;
     u8* preBody = (u8*)(hdr + hdrBytes);
     int preLen = hdrLen - hdrBytes;
-    char method[16] = {0}, url[768] = {0}, path[512] = {0};
-    sscanf(hdr, "%15s %767s", method, url);
+    char method[16] = {0}, url[768] = {0}, ver[16] = {0}, path[512] = {0};
+    sscanf(hdr, "%15s %767s %15s", method, url, ver);
     const char* qmark = strchr(url, '?');
     size_t plen = qmark ? (size_t)(qmark - url) : strlen(url);
     if(plen >= sizeof(path)) plen = sizeof(path) - 1;
@@ -254,7 +287,7 @@ static void handle_web(web_ctx_t* c, int sock) {
     path[plen] = '\0';
     snprintf(c->lastReq, sizeof(c->lastReq), "%s %s", method, url);
 
-    bool keepAlive = false;
+    bool keepAlive = (strncmp(ver, "HTTP/1.1", 8) == 0);
     u64 contentLen = 0;
     for(const char* p = hdr; p < bodyStart; ) {
         const char* nl = strstr(p, "\r\n");
@@ -262,8 +295,9 @@ static void handle_web(web_ctx_t* c, int sock) {
         if(strncasecmp(p, "Content-Length:", 15) == 0) {
             contentLen = strtoull(p + 15, NULL, 10);
         } else if(strncasecmp(p, "Connection:", 11) == 0) {
-            for(const char* s = p + 11; s + 5 <= lineEnd; s++) {
-                if(strncasecmp(s, "close", 5) == 0) { keepAlive = false; break; }
+            for(const char* s = p + 11; s < lineEnd; s++) {
+                if(s + 5 <= lineEnd && strncasecmp(s, "close", 5) == 0) { keepAlive = false; break; }
+                if(s + 10 <= lineEnd && strncasecmp(s, "keep-alive", 10) == 0) { keepAlive = true; }
             }
         }
         if(!nl || nl >= bodyStart) break;
@@ -272,23 +306,17 @@ static void handle_web(web_ctx_t* c, int sock) {
 
     if(strcmp(method, "GET") == 0) {
         if(strcmp(path, "/") == 0 || strcmp(path, "/index.html") == 0) {
-            send_romfs(c, sock, "romfs:/web/index.html", "text/html; charset=utf-8", false);
-        }
-        else if(strcmp(path, "/font.ttf") == 0) {
-            send_romfs(c, sock, "romfs:/web/PixelifySans.ttf", "font/ttf", true);
+            if(!send_romfs(c, sock, "romfs:/web/index.html", "text/html; charset=utf-8", false, keepAlive)) keepAlive = false;
         }
         else if(strcmp(path, "/icons.png") == 0) {
-            send_romfs(c, sock, "romfs:/icons32.png", "image/png", true);
+            if(!send_romfs(c, sock, "romfs:/icons32.png", "image/png", true, keepAlive)) keepAlive = false;
         }
         else if(strcmp(path, "/icons.js") == 0) {
-            send_romfs(c, sock, "romfs:/web/icons.js", "text/javascript; charset=utf-8", true);
-        }
-        else if(strcmp(path, "/lang/zh.json") == 0) {
-            send_romfs(c, sock, "romfs:/web/lang/zh.json", "application/json; charset=utf-8", true);
+            if(!send_romfs(c, sock, "romfs:/web/icons.js", "text/javascript; charset=utf-8", true, keepAlive)) keepAlive = false;
         }
         else if(strcmp(path, "/theme.json") == 0) {
             const char* th = "{\"theme\":\"pixel\",\"night\":true,\"pixel\":true,\"radius\":0,\"radiusSmall\":0,\"border\":2,\"colors\":{\"background\":\"#12161f\",\"surface\":\"#1b2230\",\"border\":\"#2d374b\",\"text\":\"#e6ecf5\",\"muted\":\"#94a3b8\",\"success\":\"#22c55e\",\"danger\":\"#ef4444\",\"warning\":\"#f59e0b\",\"accent\":\"#3b82f6\",\"onAccent\":\"#ffffff\",\"accentSoft\":\"#1e3a8a\"}}";
-            send_r(c, sock, 200, "OK", "application/json", th, strlen(th));
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", th, strlen(th), keepAlive)) keepAlive = false;
         }
         else if(strcmp(path, "/api/info") == 0) {
             FS_ArchiveResource ri = {0};
@@ -303,7 +331,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             json_t* o = json_object();
             json_object_set_new(o, "ok", json_true());
             json_object_set_new(o, "console", json_string("Nintendo 3DS"));
-            json_object_set_new(o, "version", json_string("lite-1.0"));
+            json_object_set_new(o, "version", json_string(APP_VERSION));
             json_object_set_new(o, "lang", json_string(ctr_i18n_active_code()));
             json_object_set_new(o, "free", json_integer((json_int_t)freeB));
             json_object_set_new(o, "total", json_integer((json_int_t)totB));
@@ -314,7 +342,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             json_object_set_new(o, "installed", json_integer(c->tele.installedCount));
             json_object_set_new(o, "saved", json_integer(c->tele.savedCount));
             char* s = json_dumps(o, JSON_COMPACT);
-            send_r(c, sock, 200, "OK", "application/json", s, strlen(s));
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", s, strlen(s), keepAlive)) keepAlive = false;
             free(s); json_decref(o);
         }
         else if(strcmp(path, "/api/list") == 0) {
@@ -343,35 +371,44 @@ static void handle_web(web_ctx_t* c, int sock) {
                     }
                     FSDIR_Close(dh);
                 }
-                            }
+            }
             json_t* root = json_object();
             json_object_set_new(root, "ok", json_true());
             json_object_set_new(root, "files", arr);
             char* s = json_dumps(root, JSON_COMPACT);
-            send_r(c, sock, 200, "OK", "application/json", s, strlen(s));
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", s, strlen(s), keepAlive)) keepAlive = false;
             free(s); json_decref(root);
         }
         else if(strcmp(path, "/api/file") == 0) {
             char rawP[512], p[512];
             get_qdec(url, "path", rawP, sizeof(rawP)); san_sd(rawP, p, sizeof(p));
-            FS_Archive arch = 0; Handle fh = 0; u64 fsz = 0; u16 u16b[512]; FS_Path fsp;
-            if(R_FAILED(FSUSER_OpenArchive(&arch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, ""))) ||
+            FS_Archive arch = c->sdmcArch;
+            bool ownArch = false;
+            if(!arch && R_SUCCEEDED(FSUSER_OpenArchive(&arch, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) {
+                ownArch = true;
+            }
+            Handle fh = 0; u64 fsz = 0; u16 u16b[512]; FS_Path fsp;
+            if(!arch ||
                R_FAILED(make_u16(&fsp, u16b, 512, p)) || R_FAILED(FSUSER_OpenFile(&fh, arch, fsp, FS_OPEN_READ, 0)) ||
                R_FAILED(FSFILE_GetSize(fh, &fsz))) {
                 if(fh) FSFILE_Close(fh);
-                if(arch) FSUSER_CloseArchive(arch);
-                send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive);
+                if(ownArch && arch) FSUSER_CloseArchive(arch);
+                if(!send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive)) keepAlive = false;
             } else {
                 char rh[256];
                 int hn = snprintf(rh, sizeof(rh),
-                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %llu\r\nConnection: %s\r\n\r\n",
-                    (unsigned long long)fsz, keepAlive ? "keep-alive" : "close");
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: %llu\r\n%s\r\n",
+                    (unsigned long long)fsz,
+                    keepAlive ? "Connection: keep-alive\r\nKeep-Alive: timeout=15, max=100\r\n" : "Connection: close\r\n");
                 u64 off = 0;
                 if(hn > 0 && sock_send_all(sock, rh, (size_t)hn, &c->running, &c->cancelTransfer)) {
-                    u8* db = (u8*)memalign(0x1000, 32 * 1024);
+                    u32 dbCap = 256 * 1024;
+                    u8* db = (u8*)memalign(0x1000, dbCap);
+                    if(!db) { dbCap = 128 * 1024; db = (u8*)memalign(0x1000, dbCap); }
+                    if(!db) { dbCap = 32 * 1024;  db = (u8*)memalign(0x1000, dbCap); }
                     if(db) {
                         while(off < fsz && c->running) {
-                            u32 w = (fsz - off > 32*1024) ? 32*1024 : (u32)(fsz - off), g = 0;
+                            u32 w = (fsz - off > dbCap) ? dbCap : (u32)(fsz - off), g = 0;
                             if(R_FAILED(FSFILE_Read(fh, &g, off, db, w)) || !g) break;
                             if(!sock_send_all(sock, db, g, &c->running, &c->cancelTransfer)) break;
                             off += g;
@@ -380,10 +417,11 @@ static void handle_web(web_ctx_t* c, int sock) {
                     }
                 }
                 if(off < fsz) keepAlive = false;
-                FSFILE_Close(fh); FSUSER_CloseArchive(arch);
+                FSFILE_Close(fh);
+                if(ownArch && arch) FSUSER_CloseArchive(arch);
             }
         }
-        else { send_r(c, sock, 404, "Not Found", "text/plain", "Not Found", 9); }
+        else { if(!send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive)) keepAlive = false; }
     }
 
     else if(strcmp(method, "PUT") == 0 && strcmp(path, "/api/file") == 0) {
@@ -410,7 +448,7 @@ static void handle_web(web_ctx_t* c, int sock) {
         u64 initRecvTicks = 0, _irk0 = svcGetSystemTick();
         if(isCia) {
             initBuf = (u8*)memalign(0x1000, initCap);
-            if(!initBuf) { send_r(c, sock, 500, "Error", "text/plain", "OOM", 3); break; }
+            if(!initBuf) { send_r_ex(c, sock, 500, "Error", "text/plain", "OOM", 3, false); break; }
             while(initLen < initCap && rem > 0 && c->running && !c->cancelTransfer) {
                 if(prePos < preLen) { u32 av = (u32)(preLen - prePos), tk = initCap - initLen; if(av < tk) tk = av; if(rem < tk) tk = (u32)rem; memcpy(initBuf + initLen, preBody + prePos, tk); prePos += (int)tk; initLen += tk; rem -= tk; }
                 else {
@@ -479,14 +517,7 @@ static void handle_web(web_ctx_t* c, int sock) {
         }
         if(sess.tele) ok = te_session_end(&sess, ok, contentLen, errD, sizeof(errD));
         c->elapsedMs = (u32)(osGetTime() - c->startMs);
-        if(!ok) keepAlive = false;
-        if(!ok && !isCia) {
-            FS_Archive da = 0;
-            if(R_SUCCEEDED(FSUSER_OpenArchive(&da, ARCHIVE_SDMC, fsMakePath(PATH_EMPTY, "")))) {
-                u16 du[512]; FS_Path df; if(R_SUCCEEDED(make_u16(&df, du, 512, p))) FSUSER_DeleteFile(da, df);
-                FSUSER_CloseArchive(da);
-            }
-        }
+        if(!ok || rem > 0 || prePos < preLen) keepAlive = false;
         char lmsg[88];
         if(c->tele.degradeReport[0]) { snprintf(lmsg, sizeof(lmsg), TR(STR_LOG_DEGRADE_FMT), c->tele.degradeReport); web_log(c, lmsg); }
         if(g_settings.netPerfDebug) {
@@ -499,7 +530,7 @@ static void handle_web(web_ctx_t* c, int sock) {
             web_log(c, lmsg);
         }
         if(ok) {
-            send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
+            if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
             snprintf(c->idleStatus, sizeof(c->idleStatus), "%s", TR(STR_ST_IDLE));
             snprintf(lmsg, sizeof(lmsg), "[%s] %.60s", isCia ? TR(STR_TAG_INSTALL_CIA) : TR(STR_TAG_SAVE_FILE), baseName);
             web_log(c, lmsg);
@@ -516,9 +547,9 @@ static void handle_web(web_ctx_t* c, int sock) {
         FS_Archive arch = c->sdmcArch;
         if(arch) {
             u16 u16b[512]; FS_Path fsp; if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) FSUSER_CreateDirectory(arch, fsp, 0);
-                        char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_MKDIR_FMT), p); web_log(c, lmsg);
+            char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_MKDIR_FMT), p); web_log(c, lmsg);
         }
-        send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
+        if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
     }
 
     else if(strcmp(method, "POST") == 0 && strcmp(path, "/api/rename") == 0) {
@@ -531,9 +562,9 @@ static void handle_web(web_ctx_t* c, int sock) {
             if(R_SUCCEEDED(make_u16(&f1, u1, 512, p)) && R_SUCCEEDED(make_u16(&f2, u2, 512, t))) {
                 if(R_FAILED(FSUSER_RenameFile(arch, f1, arch, f2))) FSUSER_RenameDirectory(arch, f1, arch, f2);
             }
-                        char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_RENAME_FMT), t); web_log(c, lmsg);
+            char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_RENAME_FMT), t); web_log(c, lmsg);
         }
-        send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
+        if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
     }
 
     else if(strcmp(method, "DELETE") == 0 && strcmp(path, "/api/file") == 0) {
@@ -545,14 +576,14 @@ static void handle_web(web_ctx_t* c, int sock) {
                 if(R_SUCCEEDED(make_u16(&fsp, u16b, 512, p))) {
                     if(R_FAILED(FSUSER_DeleteFile(arch, fsp))) FSUSER_DeleteDirectoryRecursively(arch, fsp);
                 }
-                                char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_DEL_FMT), p); web_log(c, lmsg);
+                char lmsg[88]; snprintf(lmsg, sizeof(lmsg), TR(STR_WEB_LOG_DEL_FMT), p); web_log(c, lmsg);
             }
         }
-        send_r(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11);
+        if(!send_r_ex(c, sock, 200, "OK", "application/json", "{\"ok\":true}", 11, keepAlive)) keepAlive = false;
     }
 
     else {
-        send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive);
+        if(!send_r_ex(c, sock, 404, "Not Found", "text/plain", "Not Found", 9, keepAlive)) keepAlive = false;
     }
     if(!keepAlive) break;
     }
